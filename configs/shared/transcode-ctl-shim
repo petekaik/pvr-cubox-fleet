@@ -1,0 +1,38 @@
+#!/bin/bash
+# /usr/local/sbin/transcode-ctl -- a stable entry point, nothing more.
+#
+# The control surface itself lives at /etc/cubox-transcode/transcode-ctl. That is
+# not arbitrary: the shared dynamic layer (T2) delivers into /etc only -- text is
+# copied into it, while anything bulky executes in place from /mnt/shared/apps --
+# so /etc/cubox-transcode/ is the only path the worker's control surface can
+# occupy once the worker is T2 content.
+#
+# This shim is T1, and it exists so that the command an operator types does not
+# move when the thing behind it does. Before it, there were TWO copies of one
+# fact: provision-rootfs.sh installed the body to /usr/local/sbin/transcode-ctl
+# and 03-build-state.sh installed the same body to /etc/cubox-transcode/. Two
+# copies of one fact is the failure this project keeps finding -- measured on the
+# live fleet as two different paths with identical md5s, one of them silently
+# overwriting the other at every boot.
+#
+# The monitor (a separate project now -- ~/projects/sentinel) reads the BODY's
+# md5 at /etc/cubox-transcode/transcode-ctl as its
+# drift fact, which is the copy that tracks the repository. This shim is
+# deliberately not what it reads: a shim is stable by design and would always
+# look in sync.
+
+set -euo pipefail
+
+BODY=/etc/cubox-transcode/transcode-ctl
+
+if [ ! -x "$BODY" ]; then
+    # Three-valued, like everything else here: "it is not installed" and "I could
+    # not look" must not read the same. This is a real absence with a real fix.
+    echo "transcode-ctl: the control surface is not installed at $BODY" >&2
+    echo "  That path is T2 content -- it arrives from the shared layer." >&2
+    echo "  Check with:  cubox-shared-apply --status" >&2
+    echo "           and cubox-app status" >&2
+    exit 1
+fi
+
+exec "$BODY" "$@"

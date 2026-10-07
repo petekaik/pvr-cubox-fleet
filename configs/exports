@@ -1,0 +1,135 @@
+# NFS exports for CuBox network boot -- Backup-NAS (QNAP TS-119P II, QTS)
+#
+# THIS IS DOCUMENTATION, NOT A CONFIG FILE TO INSTALL.
+#
+# QTS does not work the way /etc/exports implies, and the file that looks like
+# the source of truth is not it. What was established empirically on this box:
+#
+#   1. /etc/exports is REGENERATED on every NFS start. /etc/init.d/nfs runs
+#      "/sbin/gen_exports > /etc/exports". Anything written there by hand
+#      survives only until the next NFS restart -- including a reboot.
+#
+#   2. /etc/config/nfssetting IS the persistent source of truth, but in
+#      sectioned INI form, not export-line form:
+#
+#          [Access]
+#          /share/HDA_DATA/cubpxe = rw
+#          [AllowIP]
+#          /share/HDA_DATA/cubpxe = *
+#          [SquashOption]
+#          /share/HDA_DATA/cubpxe = no_root_squash
+#          [AnonUID]
+#          /share/HDA_DATA/cubpxe = 65534
+#          [AnonGID]
+#          /share/HDA_DATA/cubpxe = 65534
+#
+#      Raw export lines placed in that file are SILENTLY IGNORED. This was
+#      verified by putting only our own line in the file and observing that
+#      gen_exports still emitted just the Public share and dropped ours.
+#
+#   3. gen_exports emits an entry only for a path QTS recognises as a SHARE.
+#      A plain directory is never exported, no matter what the config says.
+#      This is why cubpxe must be created as a share before anything works.
+#
+# So the export is configured through QTS's own mechanism, driven by
+# scripts/02-prepare-pxe.sh via setcfg/getcfg against /etc/config/nfssetting.
+#
+# ---------------------------------------------------------------------------
+# Resulting export (verified with `exportfs -v` on 2026-09-17):
+#
+#   /share/HDA_DATA/cubpxe
+#       <world>(rw,async,wdelay,insecure,no_root_squash,no_subtree_check)
+#
+# The CuBox does NOT mount this directly. It mounts three subdirectories of it:
+#
+#   nfsroot          -> /                mounted ro client-side (shared rootfs)
+#   shared           -> /mnt/shared      mounted rw (the shared DYNAMIC layer)
+#   state/cubox-N    -> /mnt/state       mounted rw (per-device persistence)
+#
+# NO setcfg CHANGE IS NEEDED FOR `shared`. The export above is the SHARE, and
+# QTS exports the whole share; a subdirectory of an exported share is reachable
+# through it without being an export of its own. That is already how nfsroot and
+# state/cubox-N work, and it is why adding `shared` was a `mkdir` on the NAS and
+# nothing else. Do not add a second [Access] entry for it -- a second entry would
+# put a second path in the same section, and item 20 is what happens when a path
+# is named in a form mountd does not advertise.
+#
+# THE MOUNT PATH MUST USE THE SHORT FORM: /cubpxe/shared, never
+# /share/HDA_DATA/cubpxe/shared. QTS's mountd resolves a requested path against
+# its export namespace, so the real filesystem path fails to match an export and
+# serves the EXPORT ROOT instead -- rc=0, no error, wrong directory. Measured on
+# cubox-1 in a staged klibc chroot, and it is version-dependent: the real form
+# resolves only under NFSv2, so with vers=3 it silently mounts the export root
+# and the boot walks its NFSv2 fallback and succeeds on UDP/v2 by accident. The
+# full matrix is docs/08-forensic-lessons.md item 20.
+#
+# Note the asymmetry, because it catches people: BACKUP_CUBOX_DIR in
+# scripts/02-prepare-pxe.sh and scripts/03-build-state.sh is the REAL path
+# (/share/HDA_DATA/cubpxe) and is correct as written -- those run over SSH, where
+# the real filesystem path is the one that exists. Only the NFS *export* path
+# takes the short form.
+#
+# Why the rootfs is read-only client-side:
+#   Writability on the CuBox comes from tmpfs mounts the boot hook places over
+#   specific paths (/etc, /tmp, /var/tmp, /var/log, /build), never from NFS, and
+#   never from an overlayfs over this export -- overlayfs over an NFSv3 lower
+#   breaks every non-root read on the box (docs/08 item 22). The kernel-side
+#   `ro` is what stops a device from mutating the shared image.
+#
+# Why `shared` is read-WRITE:
+#   It is the layer a fleet change lands in without a rebuild: fleet-identical
+#   units, drop-ins, scripts and config that `cubox-shared-apply` copies into the
+#   tmpfs /etc at boot and on a 15-minute timer. A box must be able to write its
+#   own `applied` record there, and the authoring box writes generations. It is
+#   THERE IS NO BOUND ON WRITE ACCESS. This paragraph claimed one until
+#   2026-10-06 -- "bounded by ... only the T2 machinery reads it and `cubox-app
+#   activate` refuses unless the box is the designated author". Neither is a
+#   control. `cubox-app` is a convenience for honest operators; an attacker does not
+#   run it, they write `shared/generations/<n>/etc/...` directly, regenerate
+#   `MANIFEST` and write `current`. `cubox-shared-apply` validates content against
+#   that MANIFEST, but the SAME PARTY writes both, so it is a corruption check and
+#   not an authenticity check. There is no signature, HMAC or pinned digest anywhere
+#   in this tree. And the `ro` on `nfsroot` is a CLIENT-side mount option: it stops a
+#   CuBox writing, and does nothing about some other host writing on the NAS.
+#
+#   Net effect: anything that reaches 192.0.2.60:/cubpxe gets root code execution on
+#   both boxes at the next 15-minute tick. On a trusted home LAN the practical risk
+#   today is low, and it rises as the LAN grows -- the monitor's roadmap includes
+#   Unifi cameras and home automation, devices nobody would give root on the fleet.
+#   The remedies are the per-host NFS ACL described below, or an authenticity check
+#   (signature / pinned digest) in cubox-shared-apply. Until one of those exists,
+#   read this as an open write path, not a mitigated one.
+#
+# Why no_root_squash:
+#   The CuBox mounts as root (UID 0). With root squashing, root is remapped to
+#   'nobody' and init cannot read its own rootfs.
+#
+# ---------------------------------------------------------------------------
+# KNOWN LIMITATION: no per-host access control
+#
+# The export is reachable by any host on the LAN, because QTS's per-host NFS
+# ACL (AllowIP) cannot express what this design wants:
+#
+#   * comma-separated list -> gen_exports emits the client specs with NO
+#     separator between them, e.g.
+#         "/share/HDA_DATA/cubpxe" 192.0.2.66(rw,...)192.0.2.67(rw,...)
+#     which exportfs rejects outright with "bad option list".
+#
+#   * space-separated list -> gen_exports emits
+#         "/share/HDA_DATA/cubpxe" 192.0.2.66 192.0.2.67(rw,...)
+#     where .66 becomes a separate client with DEFAULT options (read-only) and
+#     only .67 gets the rw options. Silently wrong.
+#
+#   * a single entry works, but there are two CuBoxes.
+#
+# Consequence: a host on the LAN can read, and in principle write, the shared
+# rootfs. This is bounded by the CuBox mounting it read-only, and is no worse
+# than the Public share, which QTS exports rw to the whole LAN by default.
+# The remedy, if wanted, is a per-host NFS ACL configured through the QTS web
+# UI (Shared Folders -> Edit -> NFS Host Access), which stores a form this
+# script has not verified.
+#
+# The state export is NOT writable per-device: cubox-1 and cubox-2 share one
+# export and one ACL. Separation between them is by path convention and by
+# each device being pointed at its own state/cubox-N directory, not by the
+# server. Acceptable because both run identical, trusted images.

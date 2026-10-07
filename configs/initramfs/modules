@@ -1,0 +1,95 @@
+# /etc/initramfs-tools/modules for the CuBox fleet.
+#
+# Modules that must be present in the initramfs. nfs/nfsv3/sunrpc come in via
+# BOOT=nfs, but they are listed explicitly so the intent is not implicit.
+#
+# `overlay` is deliberately NOT here. The runtime hook used to stack a tmpfs
+# overlay over the NFS root; that is gone, because overlayfs over an NFSv3
+# lower makes every non-root read fail with EOPNOTSUPP (95). See CLAUDE.md
+# item 22 -- and do not re-add it without re-reading that item.
+nfs
+nfsv3
+sunrpc
+af_packet
+
+# --- i.MX6 ethernet -------------------------------------------------------
+# fec.ko is the CuBox i4Pro's ethernet driver (CONFIG_FEC=m). MKINITRAMFS
+# ALREADY COPIES IT IN -- it is present in the tree either way -- but being
+# present is not being loaded. Nothing in the stock initramfs ever modprobes
+# it: the only autoload path is udev's 80-drivers.rules matching MODALIAS,
+# and the only other path is this file. Listing it here makes load_modules()
+# (/init, via /scripts/functions) modprobe it unconditionally at boot.
+#
+# This is not cosmetic. The kernel is built WITHOUT CONFIG_IP_PNP, so it
+# never configures the NIC itself; eth0 exists only if this module loads.
+# And /scripts/nfs calls configure_networking(), which reads DEVICE=eth0 out
+# of the ip= parameter and then polls /sys/class/net/eth0 for up to
+# netdevwait=180 SECONDS. On a box whose watchdog resets it at ~128s, an
+# eth0 that never appears is not a slow boot -- it is a boot that cannot
+# finish, and it looks exactly like a dead NFS server.
+fec
+
+# --- i.MX6 watchdog -------------------------------------------------------
+# WDOG1 is running from power-on with the SoC default timeout (~128s) and
+# nothing pets it: the stock initramfs contains no drivers/watchdog/ tree at
+# all, so no watchdog driver can load during the initramfs phase, however
+# long that phase runs.
+#
+# The kernel is built CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y, which is the
+# escape hatch: as soon as a watchdog driver registers, the kernel core
+# starts petting the hardware and keeps doing so until userspace opens
+# /dev/watchdog. So loading imx2_wdt here is sufficient to stop the resets --
+# no daemon, no systemd RuntimeWatchdogSec=, no cooperation from userspace.
+#
+# Listing it also makes mkinitramfs place imx2_wdt.ko in the image; today it
+# exists only in the shared rootfs, which is far too late to help, because
+# the reset lands while the initramfs is still deciding where its root is.
+imx2_wdt
+
+# --- i.MX6 ethernet PHY ---------------------------------------------------
+# at803x drives the Atheros AR8035 on this board. The evidence is in the
+# device tree the kernel is given, not in any SolidRun datasheet: the served
+# DTB's fec node is
+#
+#     ethernet@2188000 {
+#         compatible = "fsl,imx6q-fec";
+#         phy-mode = "rgmii-id";
+#         phy-reset-gpios = <... 15 1>;
+#         mdio {
+#             ethernet-phy@0 { reg = <0>; qca,clk-out-frequency = <125000000>; ... };
+#             ethernet-phy@4 { reg = <4>; qca,clk-out-frequency = <125000000>; ... };
+#         };
+#     };
+#
+# `qca,` is Qualcomm Atheros, and those two PHY nodes are the SOM revisions'
+# alternative addresses for the one populated PHY.
+#
+# The populated PHY is at address 4; ADDRESS 0 IS EMPTY. Do not "fix" that by
+# enabling ethernet-phy@0 -- the box's own kernel log says the missing address
+# is expected and benign:
+#
+#     mdio_bus 2188000.ethernet-1: MDIO device at address 0 is missing.
+#     Qualcomm Atheros AR8035 2188000.ethernet-1:04: attached PHY driver
+#     fec 2188000.ethernet eth0: Link is Up - 1Gbps/Full - flow control off
+#
+# (An earlier revision of this file claimed fec fell back to phy_find_first()
+# and took address 0. That is wrong; see docs/08 item 16.)
+#
+# Nothing loads this driver, for two independent reasons:
+#
+#   - It is not a dependency of fec. PHY drivers never are; the MAC driver
+#     and the PHY driver are matched at runtime by PHY ID, not by modprobe.
+#   - The PHY nodes carry no `compatible`, so there is no of: modalias for
+#     udev to autoload on. (There IS a mdio: modalias derived from the PHY ID
+#     register, and modules.alias does carry `alias mdio:...0072 at803x` for
+#     the AR8035 -- but that only helps if udev module autoloading works at
+#     all in this image, and the observed behaviour says it does not: fec and
+#     imx2_wdt both have valid aliases and neither ever autoloaded.)
+#
+# Without it the PHY is claimed by the generic driver, which has no
+# config_init and therefore never programs the RGMII delays that
+# phy-mode = "rgmii-id" requires. The failure is quiet and misleading: the
+# netdev appears, /sys/class/net/eth0 exists, the copper side even shows link,
+# but no frame survives the RGMII bus -- so ipconfig gets nowhere, ping never
+# answers, and the whole thing looks like a dead NFS server.
+at803x

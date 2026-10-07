@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodically save per-device CuBox state
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=15min
+# Catch up if the box was suspended or busy.
+Persistent=true
+Unit=cubox-state-save.service
+
+[Install]
+WantedBy=timers.target

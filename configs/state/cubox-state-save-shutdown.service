@@ -1,0 +1,40 @@
+[Unit]
+Description=Save per-device CuBox state on shutdown
+# The 15-minute timer is the primary mechanism; this narrows the worst-case
+# loss to whatever changed since the last save.
+#
+# DefaultDependencies=no plus Before=umount.target is what makes this run while
+# /mnt/state is still mounted. Ordered before shutdown.target so a slow or
+# unreachable Backup-NAS cannot wedge the shutdown -- TimeoutStartSec bounds it.
+DefaultDependencies=no
+After=local-fs.target
+Before=shutdown.target umount.target
+#
+# RequiresMountsFor=/mnt/state is UNVERIFIED, and it is the one line here that
+# cannot be settled by reading. /mnt/state is mounted by the initramfs boot hook,
+# not by any fstab line, so there is no `mnt-state.mount` in the image -- systemd
+# must synthesise one from /proc/self/mountinfo, and the reload that would pick it
+# up is cubox-state-restore.service's (docs/08 item 83, and item 24 for the hook).
+# If no unit is synthesised, this dependency names nothing and the unit is
+# discarded at shutdown, so the guarantee above is silently false and NOTHING
+# reports it: 05-verify-boot.sh grades the mount and the 15-minute timer, never
+# this unit. Settle it on a box with:
+#     systemctl list-units --type=mount | grep mnt-state
+#     systemctl show cubox-state-save-shutdown.service -p RequiresMountsFor
+# (item 63: `show -p` prints NOTHING and exits 0 for a property it does not know,
+# so an empty answer here is not evidence either way.) Recorded 2026-10-06.
+RequiresMountsFor=/mnt/state
+ConditionPathIsMountPoint=/mnt/state
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cubox-state save
+TimeoutStartSec=120
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=shutdown.target

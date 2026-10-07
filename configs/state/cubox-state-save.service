@@ -1,0 +1,13 @@
+[Unit]
+Description=Save per-device CuBox state to the NFS state export
+ConditionPathIsMountPoint=/mnt/state
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cubox-state save
+# Jellyfin holds the SQLite database open; the save is a plain rsync after a
+# WAL checkpoint, so it does not need the service stopped.
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,237 @@
+#!/bin/bash
+#
+# transcode-ctl -- operator tool for the offline transcode worker.
+#
+# Runs ON a CuBox. Deliberately thin: every question it answers is answered by
+# worker.sh, so there is no second copy of the defaults or of the skip-list
+# format to drift out of step (item 7's rule, applied to a two-file tool rather
+# than to a 400-line provisioning script).
+#
+# Usage:
+#   transcode-ctl status              worker health, shard, last pass, skip list
+#   transcode-ctl show-config         effective config, defaults applied
+#   transcode-ctl clear-skip          list the strike ledger
+#   transcode-ctl clear-skip --all    clear every strike in the ledger
+#   transcode-ctl clear-skip <path>   clear one file's strikes, by its path
+#                                     RELATIVE to the recordings root (as listed
+#                                     by `clear-skip`, or by worker.sh --dry-run)
+#
+# "clear-skip" is a misnomer, kept because the flag is already in operator
+# muscle memory. The file it edits is a STRIKE LEDGER: the worker adds one
+# strike per failed attempt and retires a file for good only once the count
+# reaches MAX_ATTEMPTS. Entries BELOW that threshold are still in the queue and
+# will be retried, so calling the whole file "the skip list" overstates what is
+# actually retired -- and an operator who believed it would clear strikes that
+# are doing their job. Clearing spends a file's remaining retries, which is why
+# listing rather than clearing is the default verb.
+#
+# Also useful, and worth knowing because these are the diagnostic modes:
+#   /etc/cubox-transcode/worker.sh --dry-run     what a pass would do; claims nothing
+#   /etc/cubox-transcode/worker.sh --probe-run   3-minute acceptance test on real
+#                                                content; deletes its artifact
+#
+# Note this script does NOT start or stop the service. Use systemctl for that,
+# and read the section below before you do.
+#
+# Two facts about stopping it, because both surprise people:
+#
+#   * A `systemctl stop` is durable for the rest of the boot, but NOT across a
+#     reboot. The worker is the declared state -- a reboot brings it back. That
+#     is deliberate, not a leak.
+#   * Before 2026-09-24 a stop was silently undone within ~15 minutes by the
+#     Phase A activation drop-in on cubox-state-save.service, which is driven by
+#     a timer. That is fixed by a per-boot /run marker; see docs/08 item 54.
+#     On a box still carrying the old drop-in, the workaround is to stop the
+#     timer first:  systemctl stop cubox-state-save.timer
+
+set -uo pipefail
+
+WORKER="${WORKER:-/etc/cubox-transcode/worker.sh}"
+STATE_DIR="${STATE_DIR:-/mnt/state/transcode}"
+SERVICE="cubox-transcode.service"
+
+die() { printf 'transcode-ctl: %s\n' "$*" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# `help` is dispatched HERE, before the worker-existence guard below, and that
+# placement is the point rather than an accident of ordering.
+#
+# The guard is right for every other verb -- status, show-config and clear-skip
+# all read or exec the worker, so they are meaningless without it. `help` is not:
+# it prints this file's own header, needs nothing else on the box, and is the ONLY
+# in-band documentation this tool has. The box that most needs it is precisely the
+# box where the state export did not land and the worker is absent.
+#
+# With the guard first, `transcode-ctl help` on such a box answered "worker.sh not
+# found" -- the least useful possible reply, delivered by the one command an
+# operator reaches for when they do not yet know what is wrong. Same family as
+# items 28 and 46: a check that cannot express the question it was asked.
+#
+# The header used to be printed by a LINE COUNT (`sed -n '2,36p'`), which must be
+# widened whenever the header grows and otherwise prints a truncated page with
+# nothing to say it is short -- item 57. That is not hypothetical: the SAME idiom
+# in the sibling file (worker.sh, `sed -n '2,45p'`) actually did go stale, and on
+# 2026-09-24 worker.sh --help was measured printing 44 lines that stopped
+# mid-sentence and named NONE of its modes. Both files now print up to the first
+# line that is neither a comment nor blank, so neither range can go stale again.
+# ---------------------------------------------------------------------------
+case "${1:-}" in
+    -h|--help|help)
+        awk 'NR > 1 {
+                 if ($0 !~ /^#/ && $0 !~ /^[[:space:]]*$/) exit
+                 sub(/^# ?/, ""); print
+             }' "$0"
+        exit 0
+        ;;
+esac
+
+# ---------------------------------------------------------------------------
+# A note on the race, stated accurately rather than papered over.
+#
+# The worker rewrites the skip list as read-then-`mv -f`, and this tool does the
+# same. Neither takes a lock: the worker holds /run/lock/cubox-transcode.lock for
+# its entire lifetime (it takes it once and never releases), so a tool that
+# wanted mutual exclusion would block for however many hours the current job
+# runs. Temp-then-rename is what makes each individual write ATOMIC -- a reader
+# never sees a half-written list -- but it does not make the two writers
+# mutually exclusive, and a read-modify-write pair can still lose one of the two
+# updates if both are in flight at the same instant.
+#
+# What that costs is bounded and worth knowing rather than fearing: a lost BUMP
+# means one file gets one extra retry; a lost CLEAR means a file stays skipped
+# and the operator runs the command again. Neither corrupts an artifact, because
+# the skip list is only ever a scheduling hint -- the done-test and the verify
+# stack are what decide whether work is correct. So the tool reports the race
+# when it writes, instead of claiming to have closed it.
+# ---------------------------------------------------------------------------
+warn_race() {
+    if systemctl is-active --quiet cubox-transcode.service 2>/dev/null; then
+        printf '\nNote: the worker is running. This edit took effect atomically, but if a\n'
+        printf 'pass rewrote the skip list at the same instant one update was lost.\n'
+        printf 'Re-run "transcode-ctl clear-skip" to confirm the change stuck.\n'
+    fi
+    return 0
+}
+
+# The worker-existence guard is CONDITIONAL, and the condition is the verb.
+#
+# It used to be unconditional, which meant it ran before the dispatcher: a typo
+# (`transcode-ctl statsu`) and a legitimate `help` both answered "worker.sh not
+# found" on a box where the state export had not landed. That sends an operator
+# looking for a missing file when the real answer is "you misspelled it", and it
+# hid this tool's own usage from the one box most likely to need it.
+#
+# The three verbs below genuinely need the worker -- they read or exec it -- so
+# for them the guard is exactly right. Everything else falls through to the
+# dispatcher, which reports an unknown verb as an unknown verb.
+case "${1:-status}" in
+    status|--status|show-config|showconf|--show-config|clear-skip|--clear-skip)
+        [ -x "$WORKER" ] || [ -f "$WORKER" ] || die "$WORKER not found.
+  Phase A delivers it through the state export, so on a box that has not yet
+  had 03-build-state.sh run against it (plus a restore or a reboot), it is not
+  there. Check: systemctl status cubox-state-restore.service"
+        ;;
+esac
+
+# The worker resolves its own STATE_DIR (it prefers /mnt/state/transcode when
+# /mnt/state is a mountpoint). Honour the same rule here rather than assuming,
+# so this tool and the worker cannot disagree about which skip list is live --
+# pointing it at a different one would make clear-skip silently do nothing.
+if [ -z "${STATE_DIR_OVERRIDE:-}" ]; then
+    if findmnt -n -M /mnt/state >/dev/null 2>&1; then
+        STATE_DIR=/mnt/state/transcode
+    else
+        STATE_DIR=/build/transcode-state
+    fi
+fi
+SKIPLIST="$STATE_DIR/skiplist"
+
+case "${1:-status}" in
+    status|--status)
+        # The worker owns this output. If it disagrees with what an operator
+        # expects, the fix belongs in worker.sh, not in a wrapper that reprints
+        # some of it and quietly drops the rest.
+        exec "$WORKER" --status
+        ;;
+
+    show-config|showconf|--show-config)
+        exec "$WORKER" --showconf
+        ;;
+
+    clear-skip|--clear-skip)
+        shift || true
+        case "${1:-}" in
+            '')
+                # Listing is the default, NOT clearing. "clear" is not the verb
+                # to make the default when a typo costs a file its retry budget
+                # and it silently re-enters the queue.
+                if [ -s "$SKIPLIST" ]; then
+                    printf 'strike ledger (%s entries) in %s\n' \
+                        "$(grep -c . "$SKIPLIST")" "$SKIPLIST"
+                    printf 'a file is retired for good once its strikes reach MAX_ATTEMPTS\n'
+                    printf '(the live value: transcode-ctl show-config)\n\n'
+                    printf '%-7s %-22s %s\n' 'STRIKES' 'LAST ATTEMPT (UTC)' 'PATH'
+                    while IFS=' ' read -r key n ts rel; do
+                        printf '%-7s %-22s %s\n' "$n" "$ts" "$rel"
+                    done < "$SKIPLIST"
+                    printf '\nClear one with:  transcode-ctl clear-skip <path>\n'
+                    printf 'Clear all with:  transcode-ctl clear-skip --all\n'
+                else
+                    printf 'strike ledger is empty (%s)\n' "$SKIPLIST"
+                fi
+                ;;
+
+            --all)
+                [ -e "$SKIPLIST" ] || { printf 'skip list is already empty (%s)\n' "$SKIPLIST"; exit 0; }
+                n="$(grep -c . "$SKIPLIST" 2>/dev/null)"
+                [ -n "$n" ] || n=0
+                : > "$SKIPLIST.clear.$$"
+                mv -f "$SKIPLIST.clear.$$" "$SKIPLIST" || die "could not replace $SKIPLIST"
+                printf 'cleared %s entries from %s\n' "$n" "$SKIPLIST"
+                printf 'those files are eligible again on the next pass.\n'
+                warn_race
+                ;;
+
+            *)
+                rel="$1"
+                case "$rel" in
+                    /*) die "give the path RELATIVE to the recordings root, not an absolute path.
+  e.g. 'Futurama/Futurama_2026-09-23_17-25.ts', not '/mnt/recordings/...'.
+  The skip list is keyed by the md5 of the relative path, so an absolute one
+  would compute a different key and match nothing." ;;
+                esac
+                [ -s "$SKIPLIST" ] || { printf 'skip list is empty; nothing to clear.\n'; exit 0; }
+
+                # Key the same way the worker does -- md5 of the relative path --
+                # rather than grepping for the path. A path grep is a SUBSTRING
+                # test, so clearing "a.ts" would also clear "b/a.ts". That is the
+                # exact defect the md5 key exists to prevent.
+                key="$(printf '%s' "$rel" | md5sum 2>/dev/null)"
+                key="${key%% *}"
+                [ -n "$key" ] || die "md5sum is unavailable; cannot compute the skip key"
+
+                if ! awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$SKIPLIST"; then
+                    die "no entry for '$rel' (key $key).
+  Paths must match the recordings root exactly, character for character.
+  Run 'transcode-ctl clear-skip' to list what is actually recorded."
+                fi
+
+                awk -v k="$key" '$1 != k' "$SKIPLIST" > "$SKIPLIST.clear.$$" \
+                    || die "could not write $SKIPLIST.clear.$$"
+                mv -f "$SKIPLIST.clear.$$" "$SKIPLIST" || die "could not replace $SKIPLIST"
+                printf 'cleared the skip entry for %s\n' "$rel"
+                warn_race
+                ;;
+        esac
+        ;;
+
+    # NOTE: there is deliberately NO help branch here. It is dispatched above,
+    # before the worker-existence guard, so that it works on a box where the
+    # worker is absent. Two branches for one fact would be two writers of it.
+
+    *)
+        die "unknown command '$1' -- try 'transcode-ctl help'"
+        ;;
+esac
+
+exit 0

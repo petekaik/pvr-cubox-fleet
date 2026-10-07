@@ -1,0 +1,634 @@
+#!/bin/sh
+# Runtime initramfs hook: make the read-only NFS root usable, WITHOUT overlayfs.
+#
+# Installed into the shared rootfs as
+#   /etc/initramfs-tools/scripts/nfs-bottom/cubox-overlay
+#
+# Hook point: /usr/share/initramfs-tools/scripts/nfs defines mount_bottom(),
+# which runs /scripts/nfs-bottom. /init calls mount_bottom at line 261 --
+# after mountroot (251) and before init-bottom (268). At this point the NFS
+# root is mounted at ${rootmnt} and run-init has not yet switched into it.
+#
+# NOTE: do NOT use scripts/local-bottom here. /scripts/nfs is sourced after
+# /scripts/local, so its mount_bottom() wins and local-bottom never runs on an
+# NFS root.
+#
+# Name is historical: this hook used to assemble an overlayfs whose upper was a
+# tmpfs. That is gone (see below) and the cmdline knob `cubox.overlay=off` is
+# kept only because boot.scr already carries it.
+#
+# ---------------------------------------------------------------------------
+# WHY THERE IS NO OVERLAY ANY MORE
+#
+# The root stays mounted where mountroot() put it: read-only NFS at ${rootmnt}.
+# Nothing is moved. The paths that need to be writable get explicit tmpfs mounts
+# instead.
+#
+# The overlay was not merely unnecessary, it was broken. OVERLAYFS OVER AN NFSv3
+# LOWER MAKES EVERY NON-ROOT READ FAIL WITH EOPNOTSUPP (95). Not NFS on its own,
+# not the mounter, not the export, not the uid: measured on cubox-1, a direct
+# non-root read of the same file on the same export succeeds, an overlay over it
+# fails, root is unaffected everywhere, and it is version-gated -- it disappears
+# on an NFSv2 lower, which is the version with no ACCESS procedure. Consequences
+# while it was in place: jellyfin.service died with status=203/EXIT_EXEC because
+# its own binary and libraries were unreadable to the user it runs as, apt could
+# not use its _apt sandbox, and every User= unit on the fleet failed the same
+# way. No QTS export option can fix it; the layering is the whole of it.
+#
+# It is also safer. Two of the old hook's failure paths left ${rootmnt} EMPTY
+# with no rollback -- a box that could not be logged into, on a fleet with no
+# serial console. This hook never moves the root, so the worst case for any
+# failure below is a machine that boots with one path read-only.
+#
+# Per-device state was never an overlay layer and still is not: it lives in a
+# per-device NFS export mounted read-write at /mnt/state, which systemd restores
+# from at boot and saves back to periodically.
+#
+# Resulting layout:
+#   /                        NFS, read-only, untouched
+#   /etc                     tmpfs, SEEDED from a cpio archive baked into the image
+#   /tmp /var/tmp /var/log   tmpfs, empty
+#   /build                   tmpfs, empty
+#   /var/lib/systemd         tmpfs, empty (StateDirectory= for four units)
+#   /mnt/state               NFS, read-write, per device
+#
+# /mnt/shared is NOT in that list, and that is a decision rather than an
+# omission. It is the shared dynamic layer, it is mounted read-write from
+# Backup-NAS, and it will be added here by the next person unless the reason is
+# written down -- it looks exactly like /mnt/state, one line away from being
+# consistent.
+#
+# The reason is the sentence three paragraphs above: the worst case for any
+# failure in this hook is a machine that boots with one path read-only. A second
+# blocking NFS mount in /init trades that away. It would put a second server, a
+# second export and a second timeout between the box and its own boot -- and it
+# would buy nothing, because NOTHING ON THE BOOT PATH NEEDS THE LAYER. The
+# applier is T1 and lives in the image precisely so it can run without the layer
+# (that is the "the fallback must not depend on the thing it is a fallback for"
+# rule); it mounts /mnt/shared itself, under a timeout, when it runs. A box whose
+# NAS is unreachable boots, runs the previous generation's content out of /etc,
+# and reports the layer unavailable -- which is a working box with a visible
+# warning rather than a box that cannot come up.
+#
+# The three /var/{lib,cache,log}/jellyfin tmpfs mounts used to be listed here.
+# They went with the retired Jellyfin server on 2026-09-25: no fstab line mounts
+# them, the image no longer creates the directories, and nothing on the fleet
+# reads them. See docs/08-forensic-lessons.md item 69 for why a retirement has to
+# remove, not merely stop installing.
+#
+# Only /etc needs CONTENTS. It is the one tree systemd reads to do anything at
+# all -- fstab for the data mounts, the units and their wants-symlinks,
+# modprobe.d, sshd_config, passwd/group for systemd-sysusers, nsswitch.conf for
+# name resolution. An empty tmpfs there would not be "volatile", it would be a
+# box that cannot resolve a user or mount a filesystem. Everything else in the
+# writable set is regenerable, so an empty tmpfs is correct for it -- including
+# /var/log/wtmp and friends, which systemd-tmpfiles creates on every boot (it
+# runs before systemd-update-utmp, verified in the journal on cubox-1).
+#
+# /root is deliberately NOT covered: a tmpfs there would hide
+# /root/.ssh/authorized_keys and lock us out of a box that has no console. The
+# cost is that root's shell history and known_hosts are unwritable, which is a
+# warning from ssh and nothing more.
+#
+# Escape hatch: "cubox.overlay=off" on the kernel cmdline now means "skip the
+# writable layers" and boots the plain read-only NFS root. Every failure path
+# below degrades to that for the path it was working on, so a broken seed still
+# yields a bootable machine to debug from. The i.MX6 cpufreq mask is baked into
+# the image as well (see step 3), so that degraded boot cannot come up on the
+# CPU driver that wedges this board.
+#
+# ---------------------------------------------------------------------------
+# MOUNT DIALECT: this initramfs is klibc, and klibc speaks a DIFFERENT mount
+# dialect from BusyBox. Use `mount -n -o move SRC DST`. Do NOT use the
+# util-linux/BusyBox spelling `mount --move SRC DST`.
+#
+# klibc's /bin/mount is a 2.5 KB binary whose getopt string is `fhino:rt:w` --
+# there are NO long options whatsoever. `--move` is therefore rejected with
+# "invalid option -%" before mount(2) is ever reached, and since it is wrapped
+# in `if ! ...`, the hook simply takes its fallback branch and the machine
+# boots the read-only NFS root with nothing mounted.
+#
+# That is precisely what happened on cubox-1's first successful boot, and it is
+# invisible: the failure message goes to stdout, which is a serial console this
+# fleet does not have. /init itself uses the klibc form throughout
+# (`mount -n -o move /run ${rootmnt}/run`, line 272), which is the tell.
+#
+# The confusion is understandable -- /usr/share/initramfs-tools/scripts/
+# init-bottom/udev carries the line
+#     mount -n -o move /dev "${rootmnt}/dev" || mount -n --move /dev ...
+# with a comment about -o move not being understood. That fallback is for
+# BusyBox, whose mount needs the long option. klibc is the opposite. Both
+# spellings exist in the same tree because initramfs-tools supports both
+# userlands; picking the wrong one fails silently.
+#
+# ---------------------------------------------------------------------------
+# ARGUMENT ORDER: klibc's mount requires every option to appear BEFORE the
+# positional arguments. Put `-o` and `-t` first, always.
+#
+#     mount -t tmpfs -o size=64M tmpfs /mnt        <- works
+#     mount -t tmpfs tmpfs -o size=64M /mnt        <- prints Usage, rc=1
+#
+# The two differ only in where `-o` sits, and the second is the form anyone
+# would write, because util-linux accepts it. klibc's getopt does NOT permute
+# argv the way GNU's does: option parsing stops at the first non-option
+# argument, so everything after the device name is read as further positionals,
+# the count is wrong, and mount falls through to its usage message. It never
+# calls mount(2), so there is no kernel-side error to find and nothing in dmesg
+# -- the only symptom is a mount that did not happen.
+#
+# Verified on cubox-1 against the running 6.1.0-50-armmp kernel with the very
+# /bin/mount out of this initramfs, staged as a chroot in a writable tmpfs:
+#
+#     -t tmpfs -o size=8M tmpfs /mnt        rc=0
+#     -t tmpfs tmpfs -o size=8M /mnt        rc=1  Usage:
+#
+# Commas are a red herring: `size=64M,mode=0755` in one -o is fine, as is
+# splitting it across two. Order is the whole of it.
+#
+# ---------------------------------------------------------------------------
+# KLIBC'S cpio IS EXTRACT-ONLY, and that shapes how /etc is seeded.
+#
+# Its usage string is `Usage: %s [-V] -i [< archive]` -- there is no -d, no -p,
+# no -m, and the only format it reads is newc. Two consequences:
+#
+#   * The destination can only be the CURRENT DIRECTORY, which is why the seed
+#     below does `cd "${rootmnt}/etc"` before extracting.
+#   * The archive must list every directory BEFORE its children, because cpio
+#     cannot mkdir a parent on demand. `find`'s traversal is pre-order, so
+#     `find . -mindepth 1 -print0 | cpio -0 -o -H newc` satisfies that by
+#     construction. `-mindepth 1` keeps the "." entry out, which cpio would
+#     otherwise try to create as a file named ".".
+#
+# Measured on cubox-1 before this hook was written: klibc's cpio extracts a GNU
+# cpio 2.13 newc archive of the real /etc to a tree that `diff -r
+# --no-dereference` reports as byte-identical -- 768/768 entries, symlinks
+# (/etc/mtab, /etc/localtime, 284 under /etc/ssl/certs) intact, and modes
+# preserved (passwd 644, shadow 640, machine-id 444, ssh host keys 600). The
+# same held for /var/lib/dpkg, 1058/1058.
+# ---------------------------------------------------------------------------
+
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+
+. /scripts/functions
+
+# Diagnostics via netconsole. The initramfs has no usable console on a CuBox
+# (there is no serial adapter on this fleet), so the only way to see what this
+# hook did is to write into /dev/kmsg, which netconsole forwards to the UDP
+# listener on the operator's Mac. mountroot() in /scripts/nfs loads netconsole
+# before this hook runs, so the channel is open by now.
+_diag() {
+    [ -e /dev/kmsg ] && echo "cubox-overlay: $1" > /dev/kmsg
+    return 0
+}
+
+# klibc's mount explains itself ONLY on stderr, which on a CuBox goes to a
+# serial console this fleet does not have -- so an unexplained mount failure is
+# otherwise completely silent. Replay the captured stderr into /dev/kmsg, and
+# say so explicitly when there was none, because "failed with no message" and
+# "the message did not make it" look identical from the outside.
+#   $1 = file holding stderr, $2 = label
+_replay() {
+    _n=0
+    while read -r _l; do
+        _diag "$2: ${_l}"
+        _n=$((_n + 1))
+    done < "$1"
+    [ "${_n}" -eq 0 ] && _diag "$2: (empty -- it failed silently)"
+    return 0
+}
+
+# Mount a size- and mode-limited tmpfs over an existing directory.
+#   $1 = directory, $2 = size, $3 = mode
+# Returns 0 on success. On failure the path is left exactly as it was, which
+# for a path on the read-only root means it simply stays read-only.
+#
+# NOTE ON rc CAPTURE: do not write `if ! cmd; then _rc=$?`. Inside the `then`
+# branch `$?` is the status of the *negated* test, which is always 0, so every
+# failure reports rc=0 and the errno is lost. Run the command, save `$?`
+# immediately, and test the saved value.
+_mount_tmpfs() {
+    if [ ! -d "$1" ]; then
+        # A directory that is not in the image cannot be created here: this is
+        # a read-only filesystem. Provisioning is what puts it there.
+        _diag "WARN: $1 is not in the image and cannot be created on a read-only root"
+        return 1
+    fi
+    : > /tmp/tm.out
+    # Options BEFORE positionals -- see ARGUMENT ORDER above.
+    mount -t tmpfs -o "size=$2,mode=$3" tmpfs "$1" 2>/tmp/tm.out
+    _rc=$?
+    if [ "${_rc}" -ne 0 ]; then
+        _replay /tmp/tm.out "tmpfs-on-$1 stderr"
+        _diag "WARN: tmpfs on $1 failed rc=${_rc}"
+        return 1
+    fi
+    return 0
+}
+
+ETC_SIZE="${CUBOX_ETC_SIZE:-64M}"
+TMP_SIZE="${CUBOX_TMP_SIZE:-128M}"
+VARTMP_SIZE="${CUBOX_VARTMP_SIZE:-64M}"
+VARLOG_SIZE="${CUBOX_VARLOG_SIZE:-64M}"
+BUILD_SIZE="${CUBOX_BUILD_SIZE:-64M}"
+STATE_EXPORT_BASE="${CUBOX_STATE_BASE:-/cubpxe/state}"
+
+CUBOX_ID=""
+CUBOX_OVERLAY=""
+NFSROOT_ARG=""
+
+for x in $(cat /proc/cmdline); do
+    case "$x" in
+        cubox.id=*)      CUBOX_ID="${x#cubox.id=}" ;;
+        cubox.overlay=*) CUBOX_OVERLAY="${x#cubox.overlay=}" ;;
+        nfsroot=*)       NFSROOT_ARG="${x#nfsroot=}" ;;
+    esac
+done
+
+_diag "start (id='${CUBOX_ID}' writable='${CUBOX_OVERLAY}' rootmnt='${rootmnt}')"
+log_begin_msg "cubox-overlay: preparing writable layers over the NFS root"
+
+if [ "${CUBOX_OVERLAY}" = "off" ]; then
+    log_end_msg
+    echo "cubox-overlay: disabled via cubox.overlay=off; booting plain read-only NFS root"
+    _diag "disabled via cubox.overlay=off"
+    exit 0
+fi
+
+# NOTE the /etc seed below is deliberately NOT gated on cubox.id: it is
+# identical on every CuBox. Only the state export in step 4 is per-device, and
+# an empty cubox.id skips that step alone rather than skipping everything.
+
+# --- 1. /etc: the one tree that must be seeded ------------------------------
+# The archive is generated at BUILD time by the hooks/cubox-overlay hook, which
+# runs on every update-initramfs -- so 01, 06 and the native build all refresh
+# it, and it cannot go stale relative to the tree it came from.
+ETC_CPIO="${rootmnt}/usr/lib/cubox/etc.cpio"
+if [ ! -s "${ETC_CPIO}" ]; then
+    _diag "WARN step1: ${ETC_CPIO} is missing or empty -- /etc stays READ-ONLY"
+    echo "cubox-overlay: no /etc seed archive in the image; /etc stays read-only"
+else
+    if _mount_tmpfs "${rootmnt}/etc" "${ETC_SIZE}" 0755; then
+        _rc=0
+        # The destination can only be the cwd; klibc's cpio has no -d. See the
+        # cpio note in the header.
+        cd "${rootmnt}/etc" || _rc=$?
+        if [ "${_rc}" -eq 0 ]; then
+            /bin/cpio -i < "${ETC_CPIO}" 2>/tmp/etc.out || _rc=$?
+        fi
+        cd /
+        # Verify the seed rather than trusting rc: a cpio that exits 0 having
+        # extracted nothing would otherwise become the live /etc, and a box with
+        # no /etc/passwd cannot be logged into and has no console to fix it from.
+        _ok=yes
+        for _f in passwd group shadow nsswitch.conf fstab; do
+            if [ ! -s "${rootmnt}/etc/${_f}" ]; then
+                _ok=no
+                _diag "step1 sentinel MISSING: /etc/${_f}"
+            fi
+        done
+        if [ "${_ok}" = "yes" ]; then
+            _diag "step1 ok: /etc seeded into tmpfs ${ETC_SIZE} (rc=${_rc})"
+        else
+            _replay /tmp/etc.out "etc-extract stderr"
+            # Unmounting restores the original read-only /etc underneath, which
+            # is a bootable machine. Leaving an incomplete tmpfs in place is not.
+            umount "${rootmnt}/etc" 2>/dev/null || true
+            echo "cubox-overlay: /etc seed incomplete; continuing with a read-only /etc"
+            _diag "ABORT step1: /etc seed incomplete (rc=${_rc}); reverted to the read-only /etc"
+        fi
+    else
+        echo "cubox-overlay: could not make /etc writable; continuing read-only"
+        _diag "WARN step1: no tmpfs on /etc -- /etc stays READ-ONLY"
+    fi
+fi
+
+# --- 2. Scratch space: writable, contents irrelevant ------------------------
+# /tmp is the notable one. It is NOT a mount in this image, and it only ever
+# worked because the overlay made every path writable; without the overlay it
+# must be made writable explicitly.
+#
+# None of these are fatal. A box with an unwritable /tmp is degraded, not dead,
+# and every failure path here must still reach a login prompt.
+if _mount_tmpfs "${rootmnt}/tmp" "${TMP_SIZE}" 1777; then
+    _diag "step2 ok: /tmp tmpfs ${TMP_SIZE} mode 1777"
+else
+    _diag "WARN step2: /tmp is NOT writable"
+fi
+
+if _mount_tmpfs "${rootmnt}/var/tmp" "${VARTMP_SIZE}" 1777; then
+    _diag "step2 ok: /var/tmp tmpfs ${VARTMP_SIZE} mode 1777"
+else
+    _diag "WARN step2: /var/tmp is NOT writable"
+fi
+
+if _mount_tmpfs "${rootmnt}/var/log" "${VARLOG_SIZE}" 0755; then
+    # /var/log/jellyfin was created here, because it used to be a mount point in
+    # /etc/fstab and systemd can only create a missing mount point by writing to
+    # the root filesystem -- which is read-only at this point, so it had to exist
+    # inside this tmpfs already. The retired Jellyfin server was its only
+    # consumer; no fstab line mounts it any more and this tmpfs is now empty.
+    # Reinstating the directory without a mount that needs it just re-creates a
+    # jellyfin-named leftover that the build and publish gates flag
+    # (docs/08-forensic-lessons.md item 69).
+    #
+    # wtmp/btmp/lastlog are deliberately NOT created here: systemd-tmpfiles owns
+    # them (usr/lib/tmpfiles.d/var.conf), and it runs before
+    # systemd-update-utmp that needs them. Verified in cubox-1's journal.
+    _diag "step2 ok: /var/log tmpfs ${VARLOG_SIZE}"
+else
+    _diag "WARN step2: /var/log is NOT writable"
+fi
+
+# /build is where the native build (07) stages its sources and writes its log.
+# It is not a path in the base image, so provisioning creates an empty
+# directory for it -- a read-only root cannot. Only the native build path needs
+# it, so this warns rather than falls back.
+if _mount_tmpfs "${rootmnt}/build" "${BUILD_SIZE}" 0755; then
+    _diag "step2 ok: /build tmpfs ${BUILD_SIZE}"
+else
+    _diag "WARN step2: /build is not writable; the native build will not run"
+fi
+
+# /var/lib/systemd exists for ONE reason: it is where every StateDirectory= on
+# this fleet resolves. Measured on cubox-1, not inferred:
+#
+#     StateDirectory=systemd/linger      systemd-logind.service
+#     StateDirectory=systemd/rfkill      systemd-rfkill.service
+#     StateDirectory=systemd/backlight   (inactive -- no backlight on this board)
+#     StateDirectory=systemd/pstore      (inactive -- no pstore on this board)
+#
+# so a single mount fixes four units at once, two of which are merely latent on
+# a board that lacks the hardware. Without it systemd fails them with
+# status=238/EXIT_STATE_DIRECTORY -- "I could not set up this unit's state
+# directory", not a permission or exec error, and 238 rather than 240 tells you
+# it is the STATE directory: /run/systemd IS writable on this box.
+#
+# Nothing reports that failure. A `failed` unit is not a boot failure, so the
+# box comes up and serves Jellyfin normally while systemd-logind is dead. That
+# is very likely the other half of the `systemctl reboot` oddity -- the command
+# reports failure because there is no org.freedesktop.login1 to talk to, and
+# then the reboot proceeds by fallback anyway. See docs/08 items 36 and 48.
+#
+# This is the one entry in the writable set that is NOT scratch space, and that
+# is deliberate rather than an oversight. systemd wants its state directory to
+# persist; here it cannot, because there is nowhere for it to persist TO that
+# survives a reboot, and the contents are not worth keeping -- rfkill state for
+# a board with no radio, linger for a box nobody logs into interactively. A
+# tmpfs is the honest answer: the units get a writable directory and the
+# contents are RAM.
+#
+# WHAT ELSE THIS HIDES, checked rather than assumed, because a tmpfs over a
+# populated directory is a deletion as much as a mount. /var/lib/systemd holds
+# four things on this image:
+#
+#   catalog/database                    214 KB, a compiled CACHE
+#   coredump/                           empty (journald is Storage=volatile)
+#   deb-systemd-helper-enabled/          unused: nothing installs packages here
+#   pstore/                             empty (no pstore hardware on this board)
+#
+# Only the catalog needs justifying, and it is a cache, not the source: the
+# real catalogs are 17 files under /usr/lib/systemd/catalog/ on the read-only
+# root, which this mount does not touch. journalctl rebuilds the database from
+# those, and now has a writable place to put it. So the loss is a rebuild, not
+# a capability -- and it is the only entry here that would have been a defect
+# had it gone the other way.
+SYSTEMD_STATE_SIZE="${CUBOX_SYSTEMD_STATE_SIZE:-16M}"
+if _mount_tmpfs "${rootmnt}/var/lib/systemd" "${SYSTEMD_STATE_SIZE}" 0755; then
+    _diag "step2 ok: /var/lib/systemd tmpfs ${SYSTEMD_STATE_SIZE}"
+else
+    _diag "WARN step2: /var/lib/systemd not writable; logind and rfkill will fail with 238"
+fi
+
+log_end_msg
+
+# --- 3. Mask the i.MX6 cpufreq driver ---------------------------------------
+# This lands in the seeded tmpfs /etc, so it is present before systemd starts
+# udev coldplug -- which is what autoloads imx6q_cpufreq by modalias (nothing in
+# /etc references it).
+#
+# It is ALSO baked into the image by provision-rootfs.sh, deliberately: if the
+# seed in step 1 failed then /etc is the image's read-only one, and this write
+# fails with it. Belt and braces, because the failure mode it prevents is the
+# worst on this board.
+#
+# WHY: imx6q_cpufreq wedges cubox-1 ~25s into every boot. The i.MX6Q branch of
+# imx6q_set_target() calls clk_set_parent(PLL1_SW, STEP) UNCONDITIONALLY and has
+# no same-frequency early return, so ANY frequency transition reparents the
+# mux. That runs the clk notifier chain into twd_rate_change(), which issues a
+# synchronous cross-CPU call (on_each_cpu -> smp_call_function_many_cond) and
+# blocks in generic_exec_single() waiting for an ACK IPI -- while holding the
+# clock framework locks. If any other CPU is inside a long IRQ-disabled region,
+# that ACK never comes and CPU0 spins for minutes.
+#
+# Measured stack on 6.1.0-50-armmp:
+#   sugov_work -> __cpufreq_driver_target -> imx6q_set_target [imx6q_cpufreq]
+#     -> clk_set_parent -> clk_core_set_parent_nolock -> __clk_recalc_rates
+#     -> __clk_notify -> srcu_notifier_call_chain -> twd_rate_change
+#     -> on_each_cpu_cond_mask -> smp_call_function_many_cond   <-- spins here
+#
+# This is a long-standing i.MX6 hazard, reported against 4.0.5 in June 2015
+# with a byte-for-byte identical trace; see docs/05-troubleshooting.md. The
+# boot stall it causes SELF-CLEARS in roughly 6 minutes -- do not power-cycle,
+# and give a boot 8 minutes before calling it failed.
+#
+# Pinning the governor to `performance` does NOT fix it: CONFIG_CPU_THERMAL=y
+# means the step_wise thermal governor throttles by lowering policy->max, which
+# calls set_target again -- precisely when the box is hot and under load. Only
+# not loading the driver removes the failure mode entirely.
+#
+# The cost is low on this board: the VPU does the H.264 work, not the CPU, so a
+# fixed boot frequency is nearly free here.
+#
+# `blacklist` alone stops the modalias autoload; the `install` line additionally
+# covers an explicit `modprobe imx6q_cpufreq` by name, and returns success so
+# callers see no spurious error.
+MODPROBE_D="${rootmnt}/etc/modprobe.d"
+mkdir -p "${MODPROBE_D}" 2>/dev/null
+if echo "blacklist imx6q_cpufreq" > "${MODPROBE_D}/cubox-cpufreq.conf" 2>/dev/null; then
+    echo "install imx6q_cpufreq /bin/true" >> "${MODPROBE_D}/cubox-cpufreq.conf"
+    _diag "step3 ok: masked imx6q_cpufreq in ${MODPROBE_D}/cubox-cpufreq.conf"
+else
+    _diag "step3: could not write ${MODPROBE_D}/cubox-cpufreq.conf (expected if step1 fell back); the baked copy in the image covers this"
+fi
+
+# --- 3b. Neutralise the two units that run ifdown on eth0 at shutdown -------
+# docs/08 item 27. / is NFS, so flushing eth0's address during shutdown makes
+# every RPC to the root block in D state unkillably: PID1 never reaches
+# systemd-shutdown, the hardware watchdog is therefore never armed, and the box
+# hangs until it is power-cycled or SysRq-B'd. TWO units do it --
+# ifup@eth0.service (ExecStop=/sbin/ifdown eth0) and networking.service
+# (ExecStop=/sbin/ifdown -a --read-environment --exclude=lo) -- and neutering
+# only one just moves the hang to the other, which is exactly how this was first
+# misdiagnosed as fixed.
+#
+# These are written HERE, into the seeded tmpfs /etc, and not delivered by the
+# state export, and that difference is the whole point. The state restore runs
+# long after systemd has read its unit files, so a drop-in arriving that way sits
+# on disk and is INERT until something runs `systemctl daemon-reload`. Measured
+# on cubox-1: the file present and correct at 265 bytes while
+# `systemctl show -p NeedDaemonReload networking.service` said yes and
+# DropInPaths was empty. Writing it here means systemd reads it from the first
+# instant of the boot and nothing ever has to be reloaded.
+#
+# The PRIMARY fix for this needs none of the above: deleting the eth0 stanza
+# from /etc/network/interfaces makes both callers skip the interface, because
+# both go through ifupdown's interface table. That one is runtime-read and works
+# today. These drop-ins are defence in depth for an eth0 that gets put back into
+# that table for some other reason, and are baked into the image by
+# provision-rootfs.sh as the fallback for a failed /etc seed -- the same
+# belt-and-braces shape as the cpufreq mask in step 3.
+#
+# The `+` prefix is NOT used here (unlike the chown in the Jellyfin override):
+# these units have no User=, so an empty ExecStop is enough.
+#
+# NAME-AGNOSTIC ON PURPOSE, and this is the one place it can be. The instance
+# name is DERIVED from the interfaces that actually exist rather than hardcoded
+# as eth0, because eth0 is not guaranteed: it is what the board happens to call
+# its FEC device, net.ifnames=0 is kept only as insurance against a rename (see
+# configs/cubox-boot.cmd, where the flag is documented as DEFENSIVE and not the
+# reason the boot works), and a renamed interface would silently take the
+# ifup@<newname>.service unit out of this defence without a word. That is
+# item 27's failure shape exactly -- the box keeps working until a shutdown,
+# then stops forever.
+#
+# Only the hook can do this. provision-rootfs.sh runs inside a Docker container
+# and 03-build-state.sh runs on the Mac, so neither can see the target's
+# interfaces; both bake the literal eth0, and this hook's fallback below is the
+# same literal, so coverage is never worse than the hardcoded form.
+SYSD="${rootmnt}/etc/systemd/system"
+
+# /sys is mounted by /init long before mount_bottom runs, and the interface
+# carrying the NFS root must exist by now -- the root was mounted over it.
+NETDEVS=""
+for _p in /sys/class/net/*; do
+    [ -d "${_p}" ] || continue
+    _n="${_p##*/}"
+    [ "${_n}" = "lo" ] && continue
+    NETDEVS="${NETDEVS} ${_n}"
+done
+
+if [ -z "${NETDEVS}" ]; then
+    NETDEVS=" eth0"
+    _diag "step3b: /sys/class/net yielded no interface -- falling back to the literal eth0 (the name provisioning bakes)"
+else
+    _diag "step3b: interface(s) found:${NETDEVS}"
+fi
+
+# networking.service is unconditional: its ExecStop is `ifdown -a`, which walks
+# /run/network/ifstate and is not scoped to any one interface name.
+UNITS="networking.service"
+for _n in ${NETDEVS}; do
+    UNITS="${UNITS} ifup@${_n}.service"
+done
+
+for _u in ${UNITS}; do
+    _d="${SYSD}/${_u}.d"
+    mkdir -p "${_d}" 2>/dev/null
+    if echo "[Service]" > "${_d}/override.conf" 2>/dev/null; then
+        echo "# Configured by the kernel cmdline (ip=...), not by ifupdown, so there" \
+            >> "${_d}/override.conf"
+        echo "# is nothing for ifdown to undo. Emptying ExecStop makes stopping this" \
+            >> "${_d}/override.conf"
+        echo "# unit instantaneous. See docs/08 item 27." >> "${_d}/override.conf"
+        echo "ExecStop=" >> "${_d}/override.conf"
+        _diag "step3b ok: ${_u} ExecStop neutralised"
+    else
+        _diag "step3b: could not write ${_d}/override.conf (expected if step1 fell back); the baked copy in the image covers this"
+    fi
+done
+
+# --- 4. Per-device state, read-write at /mnt/state --------------------------
+# Non-fatal: a first-ever boot has no state export yet, and a CuBox that loses
+# Backup-NAS should still reach a login prompt.
+#
+# PATH FORM: the base below is spelled the way `showmount -e` ADVERTISES the
+# export (/cubpxe), NOT as its real filesystem path (/share/HDA_DATA/cubpxe).
+# That is not cosmetic. QTS's mountd resolves a requested path against its
+# export namespace, where the share lives at /cubpxe; given the real path it
+# fails to match and serves the EXPORT ROOT instead, with rc=0 and no error.
+# Measured on cubox-1 (6.1.0-50-armmp):
+#
+#     :/share/HDA_DATA/cubpxe/state/cubox-1  -> export root  (WRONG, rc=0)
+#     :/cubpxe/state/cubox-1                 -> etc var      (right)
+#
+# The boot's own nfsroot= uses the SHORT form too. scripts/04-flash-cubox.sh:175
+# builds it as "${BACKUP_IP}:/cubpxe/nfsroot", and the pre-flash gate at :386
+# REFUSES to flash anything that is not that short form -- it exits 1 on the real
+# path, saying the real form silently serves the export root under NFSv3 and only
+# resolves under NFSv2, via the fallback chain in /scripts/nfs.
+#
+# This comment asserted the opposite until 2026-10-06: that the boot "deliberately
+# still uses the real path form", that the kernel's root-NFS code bypasses mountd
+# so it resolves correctly anyway, and that neither spelling should be "fixed" to
+# match the other. Every clause was wrong, and the instruction it gave the next
+# editor was to reintroduce the silent non-booting fleet that the measurement table
+# three lines above records. One spelling, verified where it is used: the short one.
+#
+# Since the wrong outcome is a silent wrong DIRECTORY, it is checked for below
+# rather than trusted. rc=0 is not evidence that the mount is the one requested.
+#
+# NOTE: this step is the only one that needs cubox.id. An empty one skips it and
+# nothing else -- the rest of the hook is identical on both CuBoxes.
+SENTINEL="etc/hostname"
+SERVER="${NFSROOT_ARG%%:*}"
+if [ -z "${CUBOX_ID}" ]; then
+    _diag "step4 skipped: cubox.id= missing from the cmdline"
+    echo "cubox-overlay: no cubox.id=; skipping the state export"
+elif [ -n "${SERVER}" ]; then
+    mkdir -p "${rootmnt}/mnt/state"
+    # USE nfsmount, NOT `mount -t nfs`. klibc's mount has no working NFS path:
+    # NFS dropped the legacy mount(2) interface in Linux 5.6, so `mount -t nfs`
+    # arrives at mount(2) with a data string the NFS client now rejects, and
+    # dies with EINVAL -- "mount: Invalid argument", rc=255, and no kernel-side
+    # message to explain it. klibc ships a separate /bin/nfsmount for exactly
+    # this, and /scripts/nfs uses it to mount the root (line 75).
+    #
+    # What makes this a trap rather than a footnote: util-linux's mount(8) DOES
+    # work on the same path with the same options, because it goes through
+    # libmount and the new mount API. Measured on cubox-1 against the live
+    # kernel -- mount(8) rc=0, klibc's mount rc=255, same server, same export,
+    # same options. So the failure reads like a bad path or a missing export
+    # when it is neither, and chasing the server is time wasted.
+    #
+    # Options: `nfsvers=3`, NOT `vers=3`, and never `tcp`. klibc's NFS option
+    # vocabulary is `hard nfsvers noac nocto nointr nolock retrans rsize soft
+    # timeo wsize`; `vers=` is rejected as a "bad option" and TCP with "NFS over
+    # TCP not available" (klibc is UDP-only). Both fail instantly and silently.
+    # Options must precede the positionals -- klibc's getopt does not permute.
+    : > /tmp/st.out
+    nfsmount -o "nolock,nfsvers=3" \
+        "${SERVER}:${STATE_EXPORT_BASE}/${CUBOX_ID}" \
+        "${rootmnt}/mnt/state" >>/tmp/st.out 2>&1
+    _rc=$?
+    if [ "${_rc}" -ne 0 ]; then
+        echo "cubox-overlay: WARNING: state export unavailable, booting without persistence"
+        _replay /tmp/st.out "state-mount stderr"
+        _diag "step4 WARN: state export mount failed rc=${_rc} (${SERVER}:${STATE_EXPORT_BASE}/${CUBOX_ID})"
+    else
+        # Verify this is cubox-N and not the export root. 03-build-state.sh
+        # writes the device id into etc/hostname, so that file doubles as a
+        # sentinel -- and it is the only check available here, since this
+        # initramfs has no sed, awk or grep.
+        _got=""
+        _sf="${rootmnt}/mnt/state/${SENTINEL}"
+        if [ -f "${_sf}" ]; then
+            read -r _got < "${_sf}"
+        fi
+        if [ "${_got}" = "${CUBOX_ID}" ]; then
+            echo "cubox-overlay: state export mounted at /mnt/state"
+            _diag "step4 ok: state export mounted and verified (${SERVER}:${STATE_EXPORT_BASE}/${CUBOX_ID})"
+        else
+            echo "cubox-overlay: WARNING: state export is not ${CUBOX_ID}; refusing to use it"
+            umount "${rootmnt}/mnt/state" 2>/dev/null || true
+            _diag "step4 WARN: MISMATCH at ${SERVER}:${STATE_EXPORT_BASE}/${CUBOX_ID} -- ${SENTINEL} reads '${_got}', expected '${CUBOX_ID}'. Unmounted, booting without persistence. A mount that returns the export root looks like this; check the path form."
+        fi
+    fi
+else
+    _diag "step4 skipped: no server parsed from nfsroot='${NFSROOT_ARG}'"
+fi
+
+exit 0

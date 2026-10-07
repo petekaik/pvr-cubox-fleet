@@ -1,0 +1,19 @@
+[Unit]
+Description=Restore per-device CuBox state from the NFS state export
+# Must land before anything that reads /etc/hostname or /etc/network, and before
+# the network comes up for real.
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target network-pre.target
+Wants=local-fs.target
+ConditionPathIsMountPoint=/mnt/state
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cubox-state restore
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=sysinit.target

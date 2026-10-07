@@ -1,0 +1,575 @@
+#!/bin/bash
+# /usr/local/sbin/cubox-app
+#
+# Author and activate the fleet's SHARED DYNAMIC layer (T2).
+#
+# The four tiers, and which one this tool serves:
+#
+#   T0  SD card          uBoot + boot.scr, per device      reflash to change
+#   T1  shared image     /cubpxe/nfsroot, NFS ro           rebuild + redeploy
+#   T2  shared dynamic   /cubpxe/shared, NFS rw  <-- THIS  author, activate, converge
+#   T3  per-device       /cubpxe/state/cubox-N             edit on the NAS + restore
+#
+# `cubox-shared-apply` is the CONSUMER: every box runs it in the pre-sysinit
+# window and again every 15 minutes, and it converges that box onto whatever
+# `current` names. It can only ever move a box to a generation that already
+# exists. This tool is the AUTHOR: it builds a candidate, proves it validates,
+# gives it a number, and flips `current`. One box authors; every box converges.
+#
+# That split is the whole point of the tier. Before it, a fleet-wide fact -- a
+# unit, a script, a config default -- could only be changed by rebuilding the
+# shared rootfs, redeploying it and rebooting both boxes. The worked example is
+# CAPTURE_BUFFERS: a measurement of the i.MX6 VPU's source-EOF drain, identical
+# on both boxes because both are the same SoC, which was misclassified as a
+# per-device knob *because the shared channel cost a rebuild*. Its fix was
+# applied by hand, twice, with nothing watching that it stayed applied.
+#
+# The intended workflow, which is the operator's: install and prepare the thing
+# on ONE box, stage it, activate it. Every box is running it within 15 minutes,
+# with no rebuild and no reboot. Per-device parameters of that app are the other
+# half and stay in T3 -- `cubox-state restore`, or a reboot.
+#
+# Usage:
+#   cubox-app status                    what is current, staged, and designated
+#   cubox-app list                      every generation and staged candidate
+#   cubox-app author [--set|--clear]    show / designate / undesignate THIS box
+#   cubox-app stage <name> <dir> [--base <gen>|--empty]
+#   cubox-app unstage <name>
+#   cubox-app activate <name|gen> [--dry-run]
+#   cubox-app rollback <gen>
+#
+# Exit status:
+#   0   did what was asked
+#   1   refused, or validation failed
+#   2   usage error
+#
+# ---------------------------------------------------------------------------
+# A generation is a FULL SNAPSHOT, not a delta.
+#
+# Everything the layer delivers is in `generations/<n>/etc/`, and the manifest
+# lists all of it. Staging therefore starts from the current generation and
+# overlays the change -- so a file nobody touched is carried forward byte for
+# byte, and a file the author DELETED is genuinely absent from the new
+# generation, which is what makes `cubox-shared-apply` delete it from /etc.
+#
+# The alternative, a chain of deltas, makes rollback a replay and makes "what
+# does generation 7 contain" unanswerable without reading six other trees. A
+# snapshot costs disk (these are kilobytes) and buys the property that a
+# generation is self-describing.
+#
+# The layer is fleet-owned. It is ONE tree on the NAS that BOTH boxes read, so
+# "stage on this box" and "stage on that box" write the same place. That is why
+# stage is gated on the author designation and not just activate.
+# ---------------------------------------------------------------------------
+
+set -euo pipefail
+
+SHARED_DIR="${CUBOX_SHARED_DIR:-/mnt/shared}"
+STATE_DIR="${CUBOX_STATE_DIR:-/mnt/state}"
+FLEET_DIR="$STATE_DIR/fleet"
+AUTHOR_FILE="$FLEET_DIR/author"
+APPLY="${CUBOX_APPLY:-/usr/local/sbin/cubox-shared-apply}"
+
+log()  { echo "cubox-app: $*"; }
+warn() { echo "cubox-app: WARNING: $*" >&2; }
+die()  { echo "cubox-app: $*" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# Guards
+# ---------------------------------------------------------------------------
+#
+# Three-valued, deliberately: "this box is not the author" and "I cannot tell
+# whether this box is the author, because T3 is not mounted" are different
+# answers and must not share a branch (items 28/46/62/72 -- and item 72's point
+# that a permanent false FAIL is worse than no check at all).
+
+need_t3() {
+    if [ "${CUBOX_STATE_SKIP_MOUNT:-0}" = "1" ]; then return 0; fi
+    if mountpoint -q "$STATE_DIR"; then return 0; fi
+    die "T3 ($STATE_DIR) is not mounted, so the author designation cannot be read. This is NOT 'you are not the author' -- it is 'I cannot tell'."
+}
+
+need_author() {
+    need_t3
+    if [ ! -s "$AUTHOR_FILE" ]; then
+        die "no author is designated (no $AUTHOR_FILE). T2 is one tree shared by every box, so exactly one box may write it. Designate this one with:  cubox-app author --set"
+    fi
+    local a; a="$(head -n1 "$AUTHOR_FILE" | tr -d '[:space:]')"
+    if [ "$a" != "$(hostname)" ]; then
+        die "the designated author is '$a' and this box is '$(hostname)'. T2 is one tree shared by every box, so exactly one box may write it. To move the designation, re-designate on that box (or write $AUTHOR_FILE directly on the NAS)."
+    fi
+}
+
+# The layer must be READABLE to author against it, and the mount options must
+# have exactly one home. So this delegates to the applier's --mount rather than
+# repeating `mount -t nfs -o ...` here: a second copy of those options is a
+# second chance for the two to drift, which is item 58's family.
+need_layer() {
+    if "$APPLY" --mount >/dev/null 2>&1; then return 0; fi
+    die "the shared layer ($SHARED_DIR) is not available, so there is nothing to author against. Run '$APPLY --status' for why."
+}
+
+name_safe() { # name_safe <name> -- a staging candidate name
+    case "$1" in
+        '') return 1 ;;
+        # Rejected so that `activate <name|gen>` stays unambiguous: a bare
+        # 4-digit argument is always a generation number, never a name.
+        [0-9][0-9][0-9][0-9]) return 1 ;;
+        *[!A-Za-z0-9._-]*) return 1 ;;
+        .*|*..*) return 1 ;;
+    esac
+    return 0
+}
+
+is_gen() { case "$1" in [0-9][0-9][0-9][0-9]) return 0 ;; *) return 1 ;; esac; }
+
+current_gen() { # prints the generation, or returns 1
+    local f="$SHARED_DIR/current"
+    [ -r "$f" ] || return 1
+    local g; g="$(head -n1 "$f" 2>/dev/null | tr -d '[:space:]')" || return 1
+    is_gen "$g" || return 1
+    printf '%s\n' "$g"
+}
+
+# The next free number. This is the first thing that runs on a fresh layer, so
+# the empty case is the ORDINARY case and not an edge.
+#
+# A glob rather than `ls -1 | grep -E '^[0-9]{4}$'`: the pattern itself enforces "exactly four
+# digits", so a stray file in generations/ is not merely filtered out, it is
+# never a candidate. Shellcheck's SC2010 flagged the `ls` form and it was right
+# -- `ls` output is not filename-safe, and here the filter can be the pattern.
+next_gen() {
+    local max="" n=0 g
+    if [ -d "$SHARED_DIR/generations" ]; then
+        for g in "$SHARED_DIR"/generations/[0-9][0-9][0-9][0-9]; do
+            [ -d "$g" ] || continue                 # no match leaves the literal pattern
+            g="${g##*/}"
+            if [ -z "$max" ] || [ "$((10#$g))" -gt "$((10#$max))" ]; then max="$g"; fi
+        done
+    fi
+    [ -n "$max" ] || { printf '0000\n'; return 0; }
+    n=$(( 10#$max + 1 ))          # 10# so bash does not read 0008 as octal
+    printf '%04d\n' "$n"
+}
+
+# ---------------------------------------------------------------------------
+# Regenerating a generation's metadata
+# ---------------------------------------------------------------------------
+#
+# MANIFEST and LINKS are MACHINE-GENERATED, always, by this tool. An author who
+# hand-writes them has produced a tree whose hashes nobody can reproduce, and
+# `cubox-shared-apply` refuses exactly that ("MANIFEST is not sorted by path --
+# hand-edited?"). Generating them here is what makes that refusal unreachable in
+# normal use.
+#
+# Split on NUL and sort with LC_ALL=C, NOT on whitespace. Item 51 measured a
+# `%s %P` record split by default-FS awk silently TRUNCATING every path
+# containing a space -- a data corruption, not a display bug. The relpaths here
+# come from systemd unit names and shell scripts, but the rule is the rule.
+write_manifest() { # write_manifest <root>
+    local root="$1"
+    ( cd "$root" && find etc -type f -print0 2>/dev/null \
+        | LC_ALL=C sort -z | xargs -0 -r md5sum ) > "$root/MANIFEST"
+}
+
+# LINKS is the symlink registry, and it is also the MASK mechanism: a mask IS a
+# symlink to /dev/null. One representation, one validator (see check 5 in
+# cubox-shared-apply). Regenerating it from the tree means a symlink the author
+# dropped in is recorded correctly without them having to know the format.
+write_links() { # write_links <root>
+    local root="$1" l t
+    : > "$root/LINKS"
+    while IFS= read -r -d '' l; do
+        t="$(readlink "$root/$l")" || continue
+        printf '%s  %s\n' "$t" "$l"
+    done < <( cd "$root" && find etc -type l -print0 2>/dev/null | LC_ALL=C sort -z ) \
+        > "$root/LINKS"
+}
+
+# ---------------------------------------------------------------------------
+# stage
+# ---------------------------------------------------------------------------
+
+cmd_stage() {
+    local name="${1:-}" src="${2:-}"; shift 2 2>/dev/null || true
+    local base="" empty=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --base) base="${2:-}"; shift 2 ;;
+            --empty) empty=1; shift ;;
+            *) die "stage: unknown argument '$1'" ;;
+        esac
+    done
+
+    if [ -z "$name" ] || [ -z "$src" ]; then
+        die "usage: cubox-app stage <name> <dir> [--base <gen>|--empty]"
+    fi
+    name_safe "$name" || die "stage: '$name' is not a usable candidate name (letters, digits, dot, underscore, dash; not 4 digits, which would be read as a generation number)"
+    [ -d "$src" ] || die "stage: '$src' is not a directory"
+
+    need_author
+    need_layer
+
+    local cand="$SHARED_DIR/.staging/$name"
+    # An `if`, not `[ -e "$cand" ] && die`: the directory NOT existing is the
+    # normal path, and a bare AND-list whose left side is false returns non-zero
+    # -- which under `set -e` ends the script. The same two lines were written
+    # `&&` in cubox-shared-apply and would have made the systemd unit's own
+    # ExecStart fail on every boot; this is the same trap one file over.
+    if [ -e "$cand" ]; then
+        die "stage: '$name' is already staged. Inspect it, then 'cubox-app unstage $name' or use a new name."
+    fi
+    mkdir -p "$SHARED_DIR/.staging"
+
+    # Base tree. Default is what the fleet is running now, which is what makes
+    # "carry everything else forward untouched" the default rather than a flag.
+    mkdir -p "$cand"
+    if [ "$empty" -eq 0 ]; then
+        local from="$base"
+        if [ -z "$from" ]; then
+            from="$(current_gen)" || die "stage: no readable 'current' pointer, and no --base given. Use --base <gen> or --empty."
+        fi
+        is_gen "$from" || die "stage: --base '$from' is not a generation number"
+        [ -d "$SHARED_DIR/generations/$from" ] || die "stage: generation $from does not exist"
+        # -a and no --delete: this is a copy of a tree into a new one, and the
+        # metadata files are regenerated below rather than copied.
+        rsync -a --exclude MANIFEST --exclude AUTHOR --exclude LINKS \
+            "$SHARED_DIR/generations/$from/" "$cand/" \
+            || die "stage: could not copy generation $from into the candidate"
+        log "based on generation $from"
+    else
+        mkdir -p "$cand/etc"
+        log "based on nothing (--empty)"
+    fi
+
+    # --- the overlay ---------------------------------------------------------
+    if [ -d "$src/etc" ]; then
+        mkdir -p "$cand/etc"
+        rsync -a "$src/etc/" "$cand/etc/" || die "stage: overlay of '$src/etc' failed"
+    fi
+
+    # DROP: remove from the carried-forward base. Rule 5 -- "stop delivering" is
+    # not "is not present". A file merely omitted from an overlay would still be
+    # in the snapshot inherited from the base, would still be delivered, and
+    # would still overwrite /etc on every box. Only an explicit removal takes it
+    # out of the generation, and only an absent generation entry makes the
+    # applier delete it from /etc.
+    if [ -s "$src/DROP" ]; then
+        local rel
+        while IFS= read -r rel; do
+            rel="${rel%%#*}"; rel="$(printf '%s' "$rel" | tr -d '[:space:]')"
+            [ -n "$rel" ] || continue
+            case "$rel" in etc/*) ;; *) die "DROP: '$rel' is outside etc/ -- paths here are generation-relative, e.g. etc/systemd/system/foo.service" ;; esac
+            case "$rel" in *..*) die "DROP: '$rel' contains '..'" ;; esac
+            rm -rf "${cand:?}/$rel"
+            log "dropped $rel"
+        done < "$src/DROP"
+    fi
+
+    # MASK: make the path a symlink to /dev/null. This is the ONLY way to remove
+    # a unit that the T1 image also carries -- the applier copies into the tmpfs
+    # /etc that the image seed created, so a path simply absent from T2 reverts
+    # to the image's copy on the next boot (item 69: the Jellyfin retirement
+    # stopped installing the server, and the image would have booted it anyway).
+    if [ -s "$src/MASK" ]; then
+        local rel
+        while IFS= read -r rel; do
+            rel="${rel%%#*}"; rel="$(printf '%s' "$rel" | tr -d '[:space:]')"
+            [ -n "$rel" ] || continue
+            case "$rel" in etc/*) ;; *) die "MASK: '$rel' is outside etc/" ;; esac
+            case "$rel" in *..*) die "MASK: '$rel' contains '..'" ;; esac
+            mkdir -p "$cand/$(dirname "$rel")"
+            rm -rf "${cand:?}/$rel"
+            ln -s /dev/null "$cand/$rel"
+            log "masked $rel"
+        done < "$src/MASK"
+    fi
+
+    write_manifest "$cand"
+    write_links "$cand"
+
+    # The author of the CONTENT, which is not the same as the box that ran the
+    # apply. `cubox-shared-apply` records this as `applied.writer`, so "which box
+    # wrote what both boxes are now running" is answerable after the fact.
+    printf '%s  %s\n' "$(hostname)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$cand/AUTHOR"
+
+    # --- prove it before it gets a number ------------------------------------
+    #
+    # By invoking the applier, not by reimplementing its checks. Item 58: a
+    # verification is a RETYPING of the rule it checks, and this one would be a
+    # retyping of eight checks. If validation fails the candidate is KEPT, so it
+    # can be inspected -- nothing on the layer is live, so leaving it costs
+    # nothing and deleting it destroys the evidence.
+    if ! "$APPLY" --check "$name"; then
+        warn "candidate '$name' FAILED validation (above) and is NOT activatable. It is still staged at .staging/$name for inspection."
+        exit 1
+    fi
+
+    log "staged '$name' from '$src'"
+    log "  $(wc -l < "$cand/MANIFEST" | tr -d ' ') files, $(du -sk "$cand" | cut -f1)K"
+    log "  next:  cubox-app activate $name"
+    log ""
+    log "  NOTE: validated against THIS box's T3 only. The layer is fleet-wide, so"
+    log "  a path that collides with another box's state export is refused by that"
+    log "  box's own applier, not here. scripts/16-fleet-rollout.sh checks all boxes"
+    log "  before it tells any box to activate."
+}
+
+cmd_unstage() {
+    local name="${1:-}"
+    [ -n "$name" ] || die "usage: cubox-app unstage <name>"
+    need_author; need_layer
+    local cand="$SHARED_DIR/.staging/$name"
+    [ -d "$cand" ] || die "unstage: '$name' is not staged"
+    rm -rf "${cand:?}"
+    log "unstaged '$name'"
+}
+
+# ---------------------------------------------------------------------------
+# activate / rollback
+# ---------------------------------------------------------------------------
+
+# Write `current` and nothing else. A temp file plus rename, NEVER a truncate
+# and rewrite: `current` is read by every box, and a box that read it mid-write
+# would see a half-written number and treat the layer as unavailable.
+#
+# The temp file is created inside $SHARED_DIR so the rename stays within one
+# filesystem and is therefore atomic. It is also NOT inside generations/ or
+# .staging/, because those two directories are what the fleet's own tooling
+# enumerates, and a stray file there reads as a generation.
+flip_current() { # flip_current <gen>
+    local tmp="$SHARED_DIR/.current.tmp.$$"
+    printf '%s\n' "$1" > "$tmp" || die "could not write $tmp -- is the layer read-only for this host?"
+    mv -f "$tmp" "$SHARED_DIR/current" || { rm -f "$tmp"; die "could not rename the current pointer into place"; }
+}
+
+cmd_activate() {
+    local arg="${1:-}"; shift 1 2>/dev/null || true
+    local dry=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run) dry=1; shift ;;
+            *) die "activate: unknown argument '$1'" ;;
+        esac
+    done
+    [ -n "$arg" ] || die "usage: cubox-app activate <name|gen> [--dry-run]"
+
+    need_author; need_layer
+
+    local gen="" staged=""
+    if is_gen "$arg"; then
+        gen="$arg"
+        [ -d "$SHARED_DIR/generations/$gen" ] || die "activate: generation $gen does not exist (activate re-points at an existing generation; it does not create one)"
+        if [ "$(current_gen 2>/dev/null || true)" = "$gen" ]; then
+            log "generation $gen is already current; applying locally in case this box is behind"
+            [ "$dry" -eq 1 ] || "$APPLY" apply
+            return 0
+        fi
+    else
+        staged="$SHARED_DIR/.staging/$arg"
+        [ -d "$staged" ] || die "activate: '$arg' is neither an existing generation nor a staged candidate. See 'cubox-app list'."
+        gen="$(next_gen)"
+        # Numbered generations are IMMUTABLE. If this number were taken, two
+        # boxes could be running different code under one number -- and the
+        # drift check, which compares numbers, would read green. next_gen cannot
+        # produce a taken number, so this is a belt-and-braces assertion.
+        if [ -e "$SHARED_DIR/generations/$gen" ]; then
+            die "activate: generation $gen already exists -- refusing to reuse a number"
+        fi
+    fi
+
+    # Validate BEFORE anything moves. A candidate that fails here has never been
+    # current and no box has ever seen it. Staged candidates are validated under
+    # their staging name; an existing generation under its own number.
+    local checkname
+    if [ -n "$staged" ]; then checkname="$arg"; else checkname="$gen"; fi
+    "$APPLY" --check "$checkname" || die "activate: validation failed (above); nothing was changed"
+
+    if [ "$dry" -eq 1 ]; then
+        if [ -n "$staged" ]; then
+            log "--dry-run: '$arg' validates and WOULD become generation $gen and be made current"
+        else
+            log "--dry-run: $gen validates and WOULD be made current"
+        fi
+        log "--dry-run: nothing was written, no number was consumed"
+        return 0
+    fi
+
+    if [ -n "$staged" ]; then
+        # A rename inside one filesystem, so this is atomic. Nothing is mounted
+        # on .staging/<name> or on generations/<n> -- no box mounts either, they
+        # are only ever read through /mnt/shared -- so this does not invalidate
+        # anybody's mount. (That hazard is real but belongs to
+        # 03-build-state.sh's `rm -rf` under a box's mounted /mnt/state.)
+        mv "$staged" "$SHARED_DIR/generations/$gen" || die "activate: could not move the candidate to generation $gen"
+        # Re-validated at its final path. The manifest is path-relative, so the
+        # move cannot change any hash -- which is exactly why re-checking is
+        # cheap and worth doing: it proves the tree that `current` will name is
+        # the tree that was validated.
+        "$APPLY" --check "$gen" || die "activate: generation $gen does not validate at its final path; 'current' was NOT changed"
+        log "generation $gen created from staged '$arg'"
+    fi
+
+    flip_current "$gen"
+    log "current -> $gen"
+
+    # Apply locally, so the box that authored the change is the first to run it.
+    # If the worker has a pass in flight the restart is deferred to the pass
+    # boundary -- the files are placed now and `restart-pending` is recorded, so
+    # this is always safe to run mid-pass, which is why there is no gate here.
+    "$APPLY" apply || die "activate: generation $gen is current but this box failed to apply it (above). Every other box will hit the same failure on its next tick. Roll back with:  cubox-app rollback <previous-gen>"
+
+    log ""
+    log "Other boxes converge on their own: cubox-shared-apply.timer runs every 15"
+    log "minutes and will place generation $gen, deferring any transcode restart to"
+    log "the pass boundary. No reboot, no rebuild."
+}
+
+cmd_rollback() {
+    local gen="${1:-}"
+    [ -n "$gen" ] || die "usage: cubox-app rollback <gen>"
+    is_gen "$gen" || die "rollback: '$gen' is not a generation number"
+    need_author; need_layer
+    [ -d "$SHARED_DIR/generations/$gen" ] || die "rollback: generation $gen does not exist. See 'cubox-app list'."
+    local cur; cur="$(current_gen || true)"
+    [ "$gen" != "$cur" ] || die "rollback: $gen is already current"
+    # A rollback is by definition backwards. Refusing to roll FORWARD keeps the
+    # command's meaning single: forward is `activate <gen>`.
+    if [ -n "$cur" ] && [ "$((10#$gen))" -gt "$((10#$cur))" ]; then
+        die "rollback: $gen is NEWER than current ($cur). To move forward use: cubox-app activate $gen"
+    fi
+    log "rolling back: current $cur -> $gen"
+    "$APPLY" --check "$gen" || die "rollback: generation $gen does not validate; 'current' was NOT changed"
+    flip_current "$gen"
+    "$APPLY" apply || die "rollback: $gen is current but this box failed to apply it (above)"
+    log "rolled back to $gen. Other boxes converge on their next timer tick."
+}
+
+# ---------------------------------------------------------------------------
+# Reporting
+# ---------------------------------------------------------------------------
+
+cmd_status() {
+    printf 'cubox-app: status\n'
+    printf '  box        %s\n' "$(hostname)"
+    if ! mountpoint -q "$STATE_DIR" 2>/dev/null && [ "${CUBOX_STATE_SKIP_MOUNT:-0}" != "1" ]; then
+        printf '  T3         NOT MOUNTED (%s) -- the author designation cannot be read\n' "$STATE_DIR"
+    elif [ -s "$AUTHOR_FILE" ]; then
+        printf '  author     %s%s\n' "$(head -n1 "$AUTHOR_FILE")" \
+            "$( [ "$(head -n1 "$AUTHOR_FILE" | tr -d '[:space:]')" = "$(hostname)" ] && printf '  (this box)' || printf '' )"
+    else
+        printf '  author     NONE designated -- no box may stage or activate\n'
+    fi
+
+    if "$APPLY" --mount >/dev/null 2>&1; then
+        printf '  layer      available\n'
+        local g; g="$(current_gen || true)"
+        printf '  current    %s\n' "${g:-UNREADABLE}"
+    else
+        printf '  layer      UNAVAILABLE -- authoring is not possible until it is reachable\n'
+    fi
+
+    # The consumer's own view, so an author can see whether THIS box has caught
+    # up with what THIS box just published.
+    "$APPLY" --status 2>/dev/null | sed -n 's/^  \(applied\|state\|pending\) /  \1      /p' || true
+    return 0
+}
+
+cmd_list() {
+    "$APPLY" --mount >/dev/null 2>&1 || die "the shared layer is not available"
+    local cur; cur="$(current_gen || true)"
+    printf 'cubox-app: generations under %s/generations\n' "$SHARED_DIR"
+    # Zero-padded four-digit names collate numerically in every locale, so the
+    # glob's own ordering is the ordering we want and no sort is needed.
+    local g found=0 n
+    for g in "$SHARED_DIR"/generations/[0-9][0-9][0-9][0-9]; do
+        [ -d "$g" ] || continue
+        found=1; g="${g##*/}"
+        n="$(wc -l < "$SHARED_DIR/generations/$g/MANIFEST" 2>/dev/null | tr -d ' ' || true)"
+        printf '  %s  %s  %s files%s\n' "$g" \
+            "$(stat -c '%y' "$SHARED_DIR/generations/$g" 2>/dev/null | cut -d. -f1)" \
+            "${n:-?}" \
+            "$( [ "$g" = "$cur" ] && printf '   <- current' || printf '' )"
+    done
+    [ "$found" -eq 1 ] || printf '  (none)\n'
+
+    printf 'cubox-app: staged candidates under %s/.staging\n' "$SHARED_DIR"
+    found=0
+    for g in "$SHARED_DIR"/.staging/*; do
+        [ -d "$g" ] || continue
+        found=1; g="${g##*/}"
+        n="$(wc -l < "$SHARED_DIR/.staging/$g/MANIFEST" 2>/dev/null | tr -d ' ' || true)"
+        printf '  %s  %s files\n' "$g" "${n:-?}"
+    done
+    [ "$found" -eq 1 ] || printf '  (none)\n'
+    return 0
+}
+
+cmd_author() {
+    local mode="show"
+    case "${1:-}" in
+        --set)   mode="set" ;;
+        --clear) mode="clear" ;;
+        '')      mode="show" ;;
+        *) die "usage: cubox-app author [--set|--clear]" ;;
+    esac
+    case "$mode" in
+        set)
+            need_t3
+            mkdir -p "$FLEET_DIR"
+            printf '%s\n' "$(hostname)" > "$AUTHOR_FILE"
+            log "this box ($(hostname)) is now the designated T2 author"
+            log "  recorded in $AUTHOR_FILE, which is T3 -- per-device state, so it"
+            log "  survives a reboot and does not make the role fleet-wide by accident"
+            ;;
+        clear)
+            need_t3
+            rm -f "$AUTHOR_FILE"
+            log "author designation cleared; no box may stage or activate until one is set again"
+            ;;
+        show)
+            if [ -s "$AUTHOR_FILE" ]; then
+                log "author: $(head -n1 "$AUTHOR_FILE")"
+            else
+                log "author: NONE designated"
+            fi
+            ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Dispatch
+# ---------------------------------------------------------------------------
+#
+# Arguments are shifted BEFORE dispatch so that `shift` inside a command cannot
+# consume the command word itself, and so `set -u` never sees an unset $1.
+
+cmd="${1:-status}"
+case "$cmd" in
+    status|list|stage|unstage|activate|rollback|author) shift ;;
+    -h|--help) cmd="help" ;;
+    *) echo "cubox-app: unknown command '$cmd'" >&2
+       echo "usage: cubox-app {status|list|author|stage|unstage|activate|rollback}" >&2
+       exit 2 ;;
+esac
+
+case "$cmd" in
+    status)   cmd_status ;;
+    list)     cmd_list ;;
+    author)   cmd_author "$@" ;;
+    stage)    cmd_stage "$@" ;;
+    unstage)  cmd_unstage "$@" ;;
+    activate) cmd_activate "$@" ;;
+    rollback) cmd_rollback "$@" ;;
+    help)
+        # Print the header by STRUCTURE, not by line count. Item 57 measured six
+        # of this repo's eight --help headers stale because each was a hardcoded
+        # range -- five of them withholding or leaking real content. This stops
+        # at the first line that is neither a comment nor blank, so it cannot
+        # drift when the file is edited.
+        awk 'NR > 1 {
+                 if ($0 !~ /^#/ && $0 !~ /^[[:space:]]*$/) exit
+                 sub(/^# ?/, ""); print
+             }' "$0"
+        exit 0 ;;
+esac

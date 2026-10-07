@@ -1,0 +1,154 @@
+[Unit]
+Description=Offline batch transcode worker (software decode, i.MX6 VPU H.264 encode)
+Documentation=file:/etc/cubox-transcode/worker.sh
+After=network-online.target
+Wants=network-online.target
+
+# A long-lived failure -- state export absent, ffmpeg missing, the NFS output
+# unmountable -- would otherwise land this unit in start-limit-hit: inactive
+# (dead), with `systemctl is-enabled` still answering "enabled" and nothing
+# looking wrong. That is item 36's failure shape, and it is why the rate limiter
+# is disabled here rather than left at its default.
+#
+# With RestartSec=60 and no limit, a broken environment produces a once-a-minute
+# journal line and a rising NRestarts: visible, not silent. The cost is bounded
+# because the worker itself refuses to start a job when its environment is bad
+# and burns no retry attempts doing so.
+#
+# StartLimitIntervalSec is a [Unit] key, NOT a [Service] key. In [Service] systemd
+# logs "Unknown key name ... ignoring" and the limiter stays armed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /etc/cubox-transcode/worker.sh loop
+
+# A per-BOOT marker, and the reason it is /run rather than the state export.
+#
+# Phase A cannot start this unit from its wants-symlink: the unit and the symlink
+# both arrive via the state export at sysinit.target, after systemd has built
+# multi-user.target's job set, and a daemon-reload does not enqueue start jobs
+# for units newly wanted by an already-queued target. So the start comes from a
+# drop-in on cubox-state-save.service -- see transcode-start.conf -- and that
+# service runs on a 15-MINUTE TIMER as well as at boot.
+#
+# Without a gate, "the 15-minute timer starts the worker" is also "the 15-minute
+# timer resurrects a worker an operator deliberately stopped", and it does so
+# silently. That is not hypothetical: it contaminated a measurement session on
+# 2026-09-24, where a stopped worker came back mid-experiment and opened
+# /dev/video2 under a running test.
+#
+# /run is tmpfs and is cleared at boot, which is exactly the lifetime wanted: the
+# marker means "the worker has already been started during THIS boot", so the
+# drop-in starts it once and then leaves it alone, and a bare `systemctl stop` is
+# durable for the rest of the boot. A reboot clears the marker and the worker
+# comes back, which is the correct declared state --
+# `transcode-ctl` documents systemctl as the control surface, so a stop that
+# silently un-does itself 15 minutes later is a bug against its own interface.
+ExecStartPost=/bin/touch /run/cubox-transcode.started
+
+Restart=always
+RestartSec=60
+
+# Every stop of this unit is a discard of the in-flight file, and WITHOUT THIS
+# LINE it is also 90 seconds of dead time -- measured on cubox-1 (2026-09-24),
+# stopping mid-job:
+#
+#   09:42:01  Stopping cubox-transcode.service
+#   09:43:31  State 'final-sigterm' timed out. Killing.
+#   09:43:31  Killing process 9943 (timeout) / 9944 (ffmpeg) / threads 9946-9966
+#   09:43:31  Failed with result 'timeout'.  Consumed 2h 16min 23.541s CPU time.
+#
+# 90s is DefaultTimeoutStopSec: this unit set nothing, so SIGTERM went to the
+# whole cgroup and ffmpeg did not act on it. Do NOT read that as a bug to fix in
+# the worker -- `trap` appears nowhere in worker.sh, and adding one would not
+# help anyway, because bash defers a trap until its foreground child exits, and
+# that child is the `timeout` wrapping ffmpeg. The mechanism by which ffmpeg
+# ignored SIGTERM for 90s is NOT established; what is measured is the interval.
+#
+# CORRECTION (2026-09-25): the clause above, naming "the `timeout` wrapping
+# ffmpeg" as the foreground child, went stale the day stall_watch() landed.
+# run_transcode() now backgrounds that pair (`... > "$logf" 2>&1 &`, then
+# pid=$!) precisely so the watchdog can watch it, so the foreground child at a
+# stop is the `sleep` inside stall_watch()'s loop, bounded by STALL_POLL (15s)
+# rather than by ffmpeg. The CONCLUSION is unchanged and was re-measured:
+# stopping cubox-2 mid-job still consumed the whole window --
+#
+#   18:50:58  Stopping cubox-transcode.service
+#   18:51:18  State 'final-sigterm' timed out. Killing.
+#   18:51:18  Killing timeout / ffmpeg / 9 more processes with SIGKILL
+#   18:51:18  Failed with result 'timeout'.  Consumed 10h 27min 51.270s CPU time.
+#
+# Same discard, same orphaned .part (59,506,736 B, swept by the next pass), and
+# one consequence worth naming because it reads as a different fault: the
+# destroyed job leaves NO line in the worker log at all -- no `verify:`, no
+# `FAILED`, no publish. The worker's own log shows the job starting and then
+# nothing, and the next line is the NEW instance's pass start. So a worker log
+# with a job and no outcome is a stop or a crash, not a truncated log; the
+# journal is what tells them apart. That is item 65's inverse: there an artifact
+# looked like a failure and was not one, here an absence looks like "still
+# running" and is not.
+#
+# Losing the work is accepted and priced (the plan's risk table: a crash loses up
+# to one file's elapsed work). What was NOT priced is the dead time and the
+# verdict: `result 'timeout'` is what `systemctl status` and any monitoring will
+# report, so an operator's deliberate stop is indistinguishable from a fault.
+# 20s bounds it to that; the .part is still orphaned for the next pass's sweep,
+# which is the same path a real crash takes.
+#
+# A stop BETWEEN jobs is unaffected -- SIGTERM to the cgroup kills an idle
+# worker at once, so this timeout is only ever reached in the case above, where
+# the remaining 70 seconds buy nothing.
+TimeoutStopSec=20
+
+# Nice 19 plus a low CPU weight keeps the box answerable rather than giving
+# playback the CPU. The original rationale named a live Jellyfin transcode sharing
+# the VPU -- that went away with the bare-metal server on 2026-09-25, and the
+# settings were KEPT rather than relaxed, deliberately. What they still buy is a
+# box that responds to ssh, to `05-verify-boot.sh` and to the state-save timer
+# while a pass is running: this worker is single-threaded on a 1 GHz Cortex-A9 and
+# there is no second core free to be polite later.
+Nice=19
+CPUWeight=20
+IOSchedulingClass=idle
+
+# NOT a contradiction of the operator's "run unbounded" decision. That decision
+# was about CPU and thermal bounds, and there is deliberately no -threads cap
+# and no thermal bound anywhere in this design (the board has no thermal zone at
+# all, so nothing can throttle or trip -- item 19).
+#
+# This is about memory, for one reason: the box has NO SWAP and ~2GB total, so an
+# unconstrained batch process is a candidate OOM victim and the things it can take
+# down with it are sshd, the state-save timer, and the /etc tmpfs that holds the
+# box's identity. The measured peak for this job is 127 MB, so 1G is generous;
+# MemoryHigh is a soft throttle that reclaims without killing.
+#
+# The old text here justified the 512M/1G pair by Jellyfin being capped at 1500M
+# on the same box. That arithmetic is gone with the server, but the values are
+# unchanged on purpose: they are already an order of magnitude above the measured
+# peak, and relaxing a memory cap that is not binding is churn, not a fix.
+MemoryHigh=512M
+MemoryMax=1G
+OOMScoreAdjust=500
+
+# NO EnvironmentFile= HERE, DELIBERATELY -- and it was here, so do not add it back.
+#
+# The per-device config is /mnt/state/transcode/config, and the worker reads it
+# itself: at startup, and again at the top of every pass. An EnvironmentFile=
+# makes systemd inject those same keys into the environment BEFORE bash starts,
+# and the worker's config loader is environment-wins -- so every value from the
+# file would be shadowed by the identical value from the unit, and an operator
+# editing the file would have the edit silently ignored until a restart. The
+# unit's copy would be the only thing that ever applied.
+#
+# Two readers of one fact is the defect, not the redundancy. One reader, in the
+# worker, is what makes an edit take effect on the next pass.
+#
+# Nothing is lost by removing it: the worker carries the same defaults, so a box
+# whose state export has not been redeployed yet still runs -- and the leading
+# dash's "no error if absent" is moot when nothing reads the file at all. The
+# cost is that a config value can no longer be overridden from the unit, which is
+# the right direction: the per-device file is the documented place for it.
+
+[Install]
+WantedBy=multi-user.target

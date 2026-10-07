@@ -1,0 +1,41 @@
+[Unit]
+Description=Converge this box onto the fleet's current shared layer generation
+# This timer is the CONVERGENCE GUARANTEE. It is what lands a fleet change on a
+# box nobody has logged into, and it is the reason a rollout does not need a
+# reboot.
+#
+# It also carries the deferred restart: when a generation lands while a transcode
+# pass is in flight, the applier places the files and records `restart-pending`
+# instead of restarting the worker mid-pass. The next tick retries, and the
+# restart lands at the pass boundary. Deferring is always safe because stopping
+# mid-job burns no strike and the partial is swept by the next pass (item 65).
+#
+# After=basic.target and WantedBy=multi-user.target: unlike the .service, the
+# timer is an ordinary late unit. It must not be in the pre-sysinit window.
+
+[Timer]
+# 6 minutes after boot, then every 15.
+#
+# OnBootSec=6min rather than a shorter value deliberately: the service already
+# runs once in the pre-sysinit window, so a boot that reaches here is a boot
+# where that run already happened. This tick exists to catch a boot-time run that
+# found the layer unavailable, and to pick up whatever changed since.
+#
+# OnUnitActiveSec=15min matches the state-save timer. The monitor's
+# shared_applied_lag_min (green 20, amber 40 -- the monitor is ~/projects/sentinel;
+# nothing on the fleet depends on it, item 90) is one tick and two, but read what it
+# grades before reading it as a box's staleness: it is the age of THIS LAYER'S
+# `current` pointer on Backup-NAS's clock, i.e. how long ago the fleet's generation
+# was flipped. A box that has not yet applied a generation flipped five minutes ago
+# is CONVERGING, not stuck. state_save_age_min is the one that grades the box; a
+# threshold on the box's own clock would be meaningless anyway, since the boxes have
+# no RTC, no NTP, and boot months wrong (item 23).
+OnBootSec=6min
+OnUnitActiveSec=15min
+# Not Persistent: a missed tick while the box is off is meaningless here. The
+# state is derived from `current` on the layer, not accumulated on the box, so
+# there is nothing to catch up on -- the next tick reads the truth.
+Persistent=false
+
+[Install]
+WantedBy=multi-user.target

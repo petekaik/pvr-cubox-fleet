@@ -1,0 +1,961 @@
+#!/bin/bash
+# /usr/local/sbin/cubox-shared-apply
+#
+# Apply the fleet's SHARED DYNAMIC layer (T2) onto this box's live filesystem.
+#
+# The fleet has four tiers. This tool is the mechanism that makes the third one
+# work:
+#
+#   T0  SD card          uBoot + boot.scr, per device      reflash to change
+#   T1  shared image     /cubpxe/nfsroot, NFS ro           rebuild + redeploy
+#   T2  shared dynamic   /cubpxe/shared, NFS rw  <-- THIS  author, activate, converge
+#   T3  per-device       /cubpxe/state/cubox-N             edit on the NAS + restore
+#
+# Before T2 existed, a fleet-wide fact -- a unit, a script, a config default --
+# could only be changed by rebuilding the shared rootfs and rebooting both boxes.
+# The worked example is CAPTURE_BUFFERS: a measurement of the i.MX6 VPU's
+# source-EOF drain, identical on both boxes because both are the same SoC, which
+# was misclassified as a per-device knob *because the shared channel cost a
+# rebuild* -- so the fix for a deadlocking encoder was applied by hand, twice,
+# with nothing watching that it stayed applied.
+#
+# This tool is T1, deliberately. It is the bootstrap: the fallback must not
+# depend on the thing it is a fallback for.
+#
+# Usage:
+#   cubox-shared-apply apply [--force]   apply the current generation (default)
+#   cubox-shared-apply --check [<name>]  validate a generation (default: current),
+#                                        or a cubox-app staged candidate, change nothing
+#   cubox-shared-apply --mount           make the layer readable; 0 if it is
+#   cubox-shared-apply --status          report layer/applied state, change nothing
+#
+# Exit status:
+#   0   applied, already in sync, or the layer was UNAVAILABLE (see below)
+#   1   a generation FAILED VALIDATION, or failed to verify after copying
+#   2   usage error
+#
+# The layer being unavailable is NOT a failure and exits 0. That is the whole
+# reason this tool can be on the boot path: an unreachable NAS must never be able
+# to stop a box coming up, which is the same principle the two data mounts follow
+# with noauto + x-systemd.automount. The unavailability is *recorded* rather than
+# silently skipped, because "we did not look" and "it was not there" are
+# different answers and the monitor has to be able to tell them apart (item 76).
+# A generation that validates badly DOES exit non-zero -- that is a real defect
+# and it should be visible, and a failed oneshot does not block sysinit.
+
+set -euo pipefail
+
+SHARED_DIR="${CUBOX_SHARED_DIR:-/mnt/shared}"
+STATE_DIR="${CUBOX_STATE_DIR:-/mnt/state}"
+# The install target. Overridable ONLY so the offline suite
+# (scripts/test-shared-apply.sh) can drive a whole apply against a fixture tree
+# without root and without touching the machine's real /etc. Nothing in
+# production sets it -- the unit does not, and the default is the real path.
+ETC_DIR="${CUBOX_ETC_DIR:-/etc}"
+FLEET_DIR="$STATE_DIR/fleet"
+GEN_LOCK="${TRANSCODE_LOCK:-/run/lock/cubox-transcode.lock}"
+# The site's addresses, from the image's own build-time record. This script is
+# baked into the read-only rootfs and runs before basic.target, so there is no
+# repository here and no .env to read: provision-rootfs.sh writes the values into
+# $ETC_DIR/cubox-fleet.env at build time and this reads them back. $ETC_DIR rather
+# than a literal /etc, so a fixture tree in the offline suite is a whole box.
+#
+# NOT defaulted. A fallback would have to name some address, and the wrong one
+# fails in precisely the shape this file exists to avoid: the mount fails, the
+# layer directory reads empty, and "there is no generation here" becomes
+# indistinguishable from "converged" (docs/08-forensic-lessons.md item 27).
+# Absent is fatal, and says which file it looked in.
+if [ -r "$ETC_DIR/cubox-fleet.env" ]; then
+    # shellcheck disable=SC1090
+    . "$ETC_DIR/cubox-fleet.env"
+fi
+if [ -z "${SHARED_EXPORT:-}" ]; then
+    echo "cubox-shared-apply: SHARED_EXPORT is unset, and $ETC_DIR/cubox-fleet.env is missing or does not define it." >&2
+    echo "                   This image was built without its site values -- rebuild it." >&2
+    exit 1
+fi
+# The worker's per-boot start marker: set by cubox-transcode.service's own
+# ExecStartPost, read by cubox-state-save.service.d/transcode-start.conf so that a
+# bare `systemctl stop` stays durable for the rest of the boot. Those two are systemd
+# units and must spell the path literally; this is the third reader, and it is a
+# variable only so the offline suite can point it at a harmless fixture.
+RUN_MARKER="${CUBOX_RUN_MARKER:-/run/cubox-transcode.started}"
+
+# The tmpfs /etc is 64M (configs/initramfs/scripts/nfs-bottom/cubox-overlay).
+# The delivered etc/ delta is capped well under it: a generation that quietly
+# swallowed an app tree would otherwise fill /etc and wedge the box in a way
+# nothing reports. Measured headroom at the time of writing: 2.1M used of 64M.
+ETC_DELTA_MAX_KB="${ETC_DELTA_MAX_KB:-8192}"
+
+log()  { echo "cubox-shared-apply: $*"; }
+warn() { echo "cubox-shared-apply: WARNING: $*" >&2; }
+
+# ---------------------------------------------------------------------------
+# Records. All of these are T3 -- they are things a box writes, so they live in
+# the per-device export and survive a reboot. Nothing here is restored into /etc
+# (FLEET_DIR is a SIBLING of $STATE_DIR/etc, not inside it), which is what keeps
+# the applier's own bookkeeping out of the per-device /etc channel.
+# ---------------------------------------------------------------------------
+
+record() { # record <name> <value>
+    mkdir -p "$FLEET_DIR"
+    printf '%s\n' "$2" > "$FLEET_DIR/$1"
+}
+
+read_record() { # read_record <name> -- prints nothing and returns 1 if absent
+    [ -s "$FLEET_DIR/$1" ] || return 1
+    cat "$FLEET_DIR/$1"
+}
+
+# ---------------------------------------------------------------------------
+# The layer mount
+# ---------------------------------------------------------------------------
+#
+# /mnt/shared deliberately does NOT carry x-systemd.automount. An automount unit
+# is attached to remote-fs.target.requires, and remote-fs.target is reached
+# AFTER sysinit -- so a unit that runs before sysinit and reads /mnt/shared would
+# find the empty baked directory, read nothing, and exit 0. That is item 27's
+# shape: a failure that looks exactly like success. Mounting it here, explicitly,
+# under a timeout, is what makes "unavailable" an observable answer instead.
+#
+# `soft` is load-bearing for the same reason it is on /mnt/transcoded, and the
+# cost is the same: a hard mount that loses the NAS wedges the reader in
+# unkillable D state, and timeout -s KILL cannot kill D state.
+
+# Every test in this file is written as `if ...; then ...; fi` rather than
+# `[ ... ] && action`. That is not style. Under `set -e`, a bare AND-list whose
+# left side is FALSE returns non-zero and ends the script -- and here "the
+# directory is not already a mountpoint" and "the operator did not pass --force"
+# are the NORMAL paths, not errors. Written as `&&`, the first of those aborted
+# layer_available and the second aborted the whole tool on its default
+# invocation -- i.e. the systemd unit's own ExecStart would have failed on every
+# single boot. The offline suite caught it only because two of its sections call
+# the tool as a bare statement; the sections that call it inside an `if` had
+# errexit suppressed and passed regardless. A test invoked in a condition cannot
+# prove the thing works outside one.
+layer_available() {
+    if mountpoint -q "$SHARED_DIR"; then return 0; fi
+    # Offline-suite hook. Explicit rather than inferred, so production behaviour
+    # is never affected by a stray environment variable.
+    if [ "${CUBOX_SHARED_SKIP_MOUNT:-0}" = "1" ]; then return 0; fi
+    mkdir -p "$SHARED_DIR" 2>/dev/null || true
+    timeout 20 mount -t nfs -o vers=3,tcp,rw,soft,timeo=50,retrans=2,nolock \
+        "$SHARED_EXPORT" "$SHARED_DIR" 2>/dev/null
+}
+
+# MANIFEST relpaths are generation-relative and start with `etc/`; the install
+# target strips that prefix and prepends the etc root.
+installed_path() { printf '%s/%s\n' "$ETC_DIR" "${1#etc/}"; }
+
+# "We are not operating on the real system" -- true only under the offline suite,
+# which redirects the install target at a fixture tree. Used to relax the two
+# checks that are about REAL mounts (this one and post_systemd's guard). Keyed on
+# the destination rather than on a test flag so the suite cannot cause damage by
+# forgetting to set something.
+offline() { [ "$ETC_DIR" != "/etc" ]; }
+
+layer_unavailable() { # layer_unavailable <why> [exit-code]
+    # Recorded, not silent. The timer retries; nothing fails.
+    record shared-unavailable "$1 at uptime $(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo '?')s"
+    if [ "${2:-0}" -eq 0 ]; then
+        log "shared layer UNAVAILABLE ($1) -- falling back to the T1 snapshot, not a failure"
+    else
+        # A deliberate diagnostic (--check) asked a direct question and could not
+        # get an answer. Exiting 0 there would report "fine" when the truth is
+        # "cannot say" -- the collapse items 28/46/62/72 all describe.
+        warn "shared layer UNAVAILABLE ($1)"
+    fi
+    exit "${2:-0}"
+}
+
+# ---------------------------------------------------------------------------
+# Reading the layer
+# ---------------------------------------------------------------------------
+
+current_gen() { # prints the generation number, or returns 1
+    local f="$SHARED_DIR/current"
+    [ -r "$f" ] || return 1
+    # Read ONCE. A generation activating underneath us between two reads would
+    # otherwise validate one tree and copy another.
+    local g
+    g="$(head -n1 "$f" 2>/dev/null | tr -d '[:space:]')" || return 1
+    [ -n "$g" ] || return 1
+    case "$g" in
+        0[0-9][0-9][0-9]) printf '%s\n' "$g" ;;
+        *) return 1 ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Validation -- everything that must pass BEFORE /etc is touched
+# ---------------------------------------------------------------------------
+#
+# All of it runs first, and a failure anywhere exits 1 with /etc untouched. An
+# applier that copies and then discovers a problem has already done the damage.
+
+VFAIL=0
+vfail() { echo "cubox-shared-apply: INVALID: $*" >&2; VFAIL=1; }
+
+# Parse one MANIFEST line into MD5 / REL. Splitting on the literal two spaces
+# md5sum uses, NOT with awk's default field separator: item 51 measured a
+# `%s %P` record split by default-FS awk silently TRUNCATING every path with a
+# space in it -- a data corruption, not a display bug. Filenames here come from
+# systemd unit names and shell scripts, but the rule is the rule.
+manifest_line() { # manifest_line <line> -> sets MD5, REL
+    MD5="${1%%  *}"
+    REL="${1#*  }"
+}
+
+rel_safe() { # rel_safe <relpath> -- relative, no escape, no newline
+    case "$1" in
+        /*)          return 1 ;;   # absolute
+        *..*)        return 1 ;;   # any ".." component, including "a..b" -- over-strict on purpose
+        *$'\n'*)     return 1 ;;
+        '')          return 1 ;;
+    esac
+    return 0
+}
+
+# link_target_ok <link-relpath> <target> -- may this symlink be delivered?
+#
+# Symlink TARGETS need a different rule from generation PATHS, and the difference
+# is not cosmetic. A path inside a generation must never contain `..`; that is
+# rel_safe, and being over-strict there costs nothing. A *target* may legitimately
+# contain `..`: every wants-symlink on this fleet is
+# `multi-user.target.wants/X -> ../X`, systemd's own documented form, and
+# provision-rootfs.sh has written them that way since the first build.
+#
+# This was found by trying to author the transcode worker's wants-symlink as T2
+# content and being REFUSED by check 5. The consequence is not cosmetic either:
+# `post_systemd()` starts a newly-delivered unit only if something wants it
+# (`compgen -G .../*.target.wants/$name`), so a layer that cannot deliver a
+# wants-symlink can deliver a new application and never start it -- on this boot
+# or any later one, because the tmpfs /etc is reseeded from the image each boot.
+# That is exactly the operator's "install it on one box, reboot to roll out".
+#
+# So the rule is not "no ..", it is: resolve the target against the link's own
+# directory, and require the result to still be inside etc/. Textual resolution,
+# deliberately -- the link may not exist yet, so there is nothing to realpath().
+#
+# What that admits and what it refuses, stated exactly and measured, because the
+# first two drafts of this comment claimed the stricter thing and each was
+# disproved by running the function -- the escape depends on the link's DEPTH, so
+# "three dots escapes" is not a fact about the rule:
+#   * admitted -- every wants-symlink shape, `../X` and `../sub/X` alike
+#   * admitted -- `../../../usr/bin/foo` from a link three levels under etc,
+#     because it resolves to the nonsense but HARMLESS /etc/usr/bin/foo
+#   * refused  -- `../../../../usr/bin/foo` from that same link: four levels of
+#     `..` climb above the etc root, so the target lands at /usr
+#   * refused  -- `../../../../mnt/state/etc/hostname` from that link: the escape
+#     that would actually matter, a layer reaching into per-device state
+#   * refused  -- `/etc/passwd`: absolute, and not the mask
+# The property enforced is "the resolved target cannot leave etc/", which is the
+# one that matters. Sloppy-but-contained targets are left alone deliberately: a
+# rule strict enough to refuse /etc/usr/bin/foo would also refuse the real
+# wants-symlinks, and over-strictness here is what broke this in the first place.
+link_target_ok() { # link_target_ok <link-relpath-under-etc> <target>
+    case "$2" in
+        /dev/null)   return 0 ;;   # a mask
+        /*)          return 1 ;;   # absolute, and not the mask
+        *$'\n'*|'') return 1 ;;
+    esac
+    local rest="${1%/*}/$2" part stack=""
+    while [ -n "$rest" ]; do
+        part="${rest%%/*}"
+        case "$rest" in
+            */*) rest="${rest#*/}" ;;
+            *)   rest="" ;;
+        esac
+        case "$part" in
+            ''|.) continue ;;
+            ..)   [ -n "$stack" ] || return 1      # climbed above the root
+                  stack="${stack%/*}" ;;
+            *)    stack="$stack/$part" ;;
+        esac
+    done
+    case "$stack" in
+        /etc/*) return 0 ;;
+        *)      return 1 ;;
+    esac
+}
+
+# Resolve a generation NAME to its root. Two forms, and both must validate by
+# the SAME code: generations/<n> is activated and immutable; .staging/<name> is a
+# candidate cubox-app has built but not yet numbered. The author has to be able
+# to prove a candidate validates BEFORE it is given a number -- a numbered
+# generation that fails validation is one two boxes would disagree about, which
+# is the drift this whole tier exists to prevent. So validation is shared, and
+# cubox-app reaches it by invoking `--check <name>` rather than by retyping it
+# (item 58: a second copy of a rule is a second chance to get it wrong).
+gen_root() { # gen_root <name> -> prints the root, or returns 1
+    if [ -d "$SHARED_DIR/generations/$1" ]; then
+        printf '%s\n' "$SHARED_DIR/generations/$1"; return 0
+    fi
+    if [ -d "$SHARED_DIR/.staging/$1" ]; then
+        printf '%s\n' "$SHARED_DIR/.staging/$1"; return 0
+    fi
+    return 1
+}
+
+validate_gen() { # validate_gen <name> -- sets VFAIL; never touches /etc
+    local gen="$1" root
+    VFAIL=0
+
+    root="$(gen_root "$gen")" || {
+        vfail "'$gen' is neither an activated generation nor a staged candidate under $SHARED_DIR"
+        return 1
+    }
+    [ -s "$root/MANIFEST" ] || { vfail "generation $gen has no MANIFEST"; return 1; }
+
+    # 1. Sorted BY PATH, machine-generated. An unsorted manifest is a hand-edit,
+    #    and a hand-edited generation is one whose md5 list nobody can reproduce.
+    #
+    #    By PATH, not by whole line. The first version ran `sort -c` on the file
+    #    directly, which compares from character 1 -- and every line begins with
+    #    the md5, so it was checking whether the hashes were sorted and rejected
+    #    every correctly-generated manifest. That is item 58's shape exactly: a
+    #    verification is a RETYPING of the rule it checks, and this one retyped the
+    #    sort key wrong. It survived the first test run because a two-file fixture
+    #    has a 50% chance of the two keys agreeing by accident; adding a third
+    #    file in the deletion test broke the coincidence. The canonical form is
+    #    path order, which is also what `find | sort | xargs md5sum` produces.
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        printf '%s\n' "${line#*  }"
+    done < "$root/MANIFEST" | LC_ALL=C sort -c 2>/dev/null \
+        || vfail "MANIFEST is not sorted by path -- hand-edited? (regenerate with cubox-app stage)"
+
+    # 2. Every entry well-formed, and every listed file present and matching.
+    local line f sz n=0 total_kb=0
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        manifest_line "$line"
+        n=$((n + 1))
+        case "$MD5" in
+            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+            *) vfail "MANIFEST line $n: not an md5: ${line:0:40}"; continue ;;
+        esac
+        [ "${#MD5}" -eq 32 ] || { vfail "MANIFEST line $n: md5 is ${#MD5} chars, not 32"; continue; }
+        rel_safe "$REL" || { vfail "MANIFEST line $n: unsafe path '$REL'"; continue; }
+        case "$REL" in
+            etc/*) ;;
+            *) vfail "MANIFEST line $n: '$REL' is outside etc/ -- only etc/ is delivered into /etc"; continue ;;
+        esac
+        f="$root/$REL"
+        if [ ! -f "$f" ]; then
+            vfail "MANIFEST lists '$REL' but it is not a regular file in the generation"
+            continue
+        fi
+        [ "$(md5sum < "$f" | cut -d' ' -f1)" = "$MD5" ] \
+            || vfail "md5 mismatch for '$REL' -- the generation is corrupt or was edited after staging"
+        sz="$(stat -c%s "$f")"
+        total_kb=$(( total_kb + (sz + 1023) / 1024 ))
+    done < "$root/MANIFEST"
+    [ "$n" -gt 0 ] || vfail "MANIFEST is empty"
+
+    # 3. Nothing delivered unvalidated. A file under etc/ that is absent from
+    #    MANIFEST would be rsynced into /etc having never been checked -- which
+    #    is precisely the silent-delivery failure this whole tier exists to stop.
+    local unlisted
+    unlisted="$(cd "$root" && find etc -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r r; do
+        grep -qF "  $r" MANIFEST || printf '%s\n' "$r"
+    done)"
+    [ -z "$unlisted" ] || vfail "files under etc/ are not in MANIFEST: $(echo "$unlisted" | tr '\n' ' ')"
+
+    # 4. Size. Guards the 64M tmpfs /etc against a generation that quietly
+    #    swallowed something big. The initramfs hook has a matching UPPER bound
+    #    on the /etc seed for the same reason.
+    if [ "$total_kb" -gt "$ETC_DELTA_MAX_KB" ]; then
+        vfail "etc/ delta is ${total_kb}K, above the ${ETC_DELTA_MAX_KB}K cap (tmpfs /etc is 64M)"
+    fi
+
+    # 5. LINKS, if present. Note this is also the mask mechanism: a mask IS a
+    #    symlink to /dev/null, so there is one representation and one validator
+    #    rather than two.
+    if [ -s "$root/LINKS" ]; then
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            printf '%s\n' "${line#*  }"
+        done < "$root/LINKS" | LC_ALL=C sort -c 2>/dev/null \
+            || vfail "LINKS is not sorted by path"
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            local target="${line%%  *}" rel="${line#*  }"
+            rel_safe "$rel" || { vfail "LINKS: unsafe path '$rel'"; continue; }
+            case "$rel" in etc/*) ;; *) vfail "LINKS: '$rel' is outside etc/"; continue ;; esac
+            # Not rel_safe: a target may contain `..` -- see link_target_ok.
+            link_target_ok "$rel" "$target" \
+                || vfail "LINKS: '$rel' -> '$target' resolves outside etc/ (or is absolute and not /dev/null)"
+            [ -L "$root/$rel" ] || { vfail "LINKS lists '$rel' but it is not a symlink in the generation"; continue; }
+            [ "$(readlink "$root/$rel")" = "$target" ] \
+                || vfail "LINKS: '$rel' -> '$(readlink "$root/$rel")' on disk, '$target' recorded"
+        done < "$root/LINKS"
+    fi
+
+    # 6. Scripts parse. `bash -n` is cheap and catches the class of error that
+    #    would otherwise appear as a half-executed worker at 3am.
+    local s
+    while IFS= read -r s; do
+        [ -n "$s" ] || continue
+        bash -n "$root/$s" 2>/dev/null || vfail "shell syntax error in '$s'"
+    done < <(cd "$root" && find etc -type f \( -name '*.sh' -o -name '*.bash' \) 2>/dev/null | LC_ALL=C sort)
+
+    # 7. Units verify. systemd-analyze verify is offline and exits 0 on the
+    #    fleet's real units (measured on cubox-1), so a non-zero here is a real
+    #    defect rather than a missing-dbus artefact. All delivered units are
+    #    passed in one call so cross-references between them resolve.
+    local units=()
+    while IFS= read -r s; do
+        [ -n "$s" ] || continue
+        units+=("$root/$s")
+    done < <(cd "$root" && find etc/systemd/system -maxdepth 1 -type f \
+                 \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.target' \) \
+                 2>/dev/null | LC_ALL=C sort)
+    if [ "${#units[@]}" -gt 0 ]; then
+        systemd-analyze verify "${units[@]}" 2>/dev/null || vfail "systemd-analyze verify rejected a delivered unit"
+    fi
+
+    # 8. DISJOINTNESS -- the rule that removes the ordering problem entirely.
+    #
+    # T2 and T3 must never name the same relative path. If they did, the winner
+    # would depend on whether the applier ran before or after cubox-state
+    # restore, and that ordering is NOT ACHIEVABLE: the state restore is
+    # Before=sysinit.target and any mount-based layer necessarily comes up later
+    # (remote-fs.target is after sysinit). Precedence would be fragile and
+    # unprovable; disjointness is a property we can check. So we check it.
+    local rel2
+    if [ -d "$STATE_DIR/etc" ]; then
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            manifest_line "$line"
+            rel2="${REL#etc/}"
+            if [ -e "$STATE_DIR/etc/$rel2" ] || [ -L "$STATE_DIR/etc/$rel2" ]; then
+                vfail "COLLISION: '$rel2' is in BOTH the shared layer and this device's state export"
+            fi
+        done < "$root/MANIFEST"
+        if [ -s "$root/LINKS" ]; then
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                rel2="${line#*  }"; rel2="${rel2#etc/}"
+                if [ -e "$STATE_DIR/etc/$rel2" ] || [ -L "$STATE_DIR/etc/$rel2" ]; then
+                    vfail "COLLISION: '$rel2' is in BOTH the shared layer's LINKS and the state export"
+                fi
+            done < "$root/LINKS"
+        fi
+    fi
+
+    [ "$VFAIL" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# Is a transcode pass in flight?
+# ---------------------------------------------------------------------------
+#
+# worker.sh takes an EXCLUSIVE flock on this file for the whole pass, waiting up
+# to an hour. A non-blocking exclusive attempt therefore answers the question
+# without waiting, which is what makes a live rollout possible at all: the
+# operator chose "live, but never mid-pass", and this is the gate.
+#
+# THIS COMMENT WAS FALSE FOR THE FIRST WEEK OF ITS LIFE, and the code below was
+# wrong with it. worker.sh used to take the lock once at process start and hold
+# it on fd 9 for the LIFETIME OF THE PROCESS -- and `ExecStart=... worker.sh
+# loop` runs `while : ; do pass; sleep; done` in one process that never exits, so
+# the lock was held continuously for the whole boot. Every call here returned
+# "a pass is in flight" and no restart ever happened.
+#
+# Measured 2026-10-01: 92 consecutive deferrals in 23 hours on cubox-1, against a
+# box that completed 262 passes in the same window, every one `jobs=0`, with zero
+# ffmpeg processes running. The clincher was one second of clock: a pass summary
+# at 21:27:36 and "deferred -- a pass is in flight" at 21:27:37.
+#
+# The consequence was worse than a delayed restart. A T2 change to worker.sh was
+# delivered to /etc and then never took effect, because a running bash has
+# already parsed the file it is executing -- so the fleet's headline promise
+# ("publish a worker change with no rebuild and no reboot") did not hold. Fixed
+# in worker.sh by moving the lock into a per-pass wrapper; this code needed no
+# change, because the path it tests was always the right one.
+#
+# BOOTSTRAP ORDERING, because the fix cannot deliver itself: the new worker.sh
+# arrives THROUGH this applier, and this applier cannot restart the worker until
+# the new worker is running. So the first activation after the fix needs one
+# manual `systemctl restart cubox-transcode` per box. After that the loop closes
+# and restarts are automatic. Do not mistake that one-time step for the bug.
+#
+# The counterweight that makes deferring safe: stopping mid-job burns no strike
+# and the partial is swept by the next pass (item 65). So deferring a restart is
+# always repeatable and never leaves a half-done job behind. There is also a
+# narrow TOCTOU window -- the pass can begin between this check and the restart,
+# killing one pass mid-job -- and item 65 is what makes that acceptable rather
+# than something to lock against.
+
+pass_in_flight() {
+    [ -e "$GEN_LOCK" ] || return 1
+    exec 8>"$GEN_LOCK" 2>/dev/null || return 1
+    if flock -n 8 2>/dev/null; then
+        flock -u 8 2>/dev/null || true
+        exec 8>&- 2>/dev/null || true
+        return 1          # we got it: nobody is passing
+    fi
+    exec 8>&- 2>/dev/null || true
+    return 0              # held: a pass is in flight
+}
+
+# ---------------------------------------------------------------------------
+# Apply
+# ---------------------------------------------------------------------------
+
+apply_gen() { # apply_gen <gen> <force:0|1>
+    local gen="$1" force="$2" root="$SHARED_DIR/generations/$1"
+    local prev prev_files="" f got bad=0
+
+    prev="$(read_record applied 2>/dev/null || true)"
+    if [ -s "$FLEET_DIR/applied.files" ]; then
+        prev_files="$(cat "$FLEET_DIR/applied.files")"
+    fi
+
+    log "applying generation $gen (previous: ${prev:-none})"
+
+    # rsync -a, and NOT --delete: the shared layer adds and updates files, it
+    # does not own the whole of /etc. Deletion is explicit, computed below from
+    # what the PREVIOUS generation placed -- because "stop delivering" is not
+    # "is not present" (item 69: the Jellyfin retirement stopped installing the
+    # server, and the image then booted it anyway from files nobody removed).
+    #
+    # rsync writes a temp file and renames, so a running bash holding an fd on
+    # the old worker.sh keeps reading the old inode to EOF. That is a
+    # REQUIREMENT, not a detail: a truncate-in-place would corrupt the running
+    # pass. Do not "optimise" this to a copy.
+    rsync -a --no-owner --no-group "$root/etc/" "$ETC_DIR/" || {
+        warn "rsync of generation $gen into $ETC_DIR failed"
+        bad=1
+    }
+
+    # Verify what landed. Copying and hoping is how a half-delivered generation
+    # becomes indistinguishable from a whole one.
+    if [ "$bad" -eq 0 ]; then
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            manifest_line "$line"
+            f="$(installed_path "$REL")"
+            got="$(md5sum < "$f" 2>/dev/null | cut -d' ' -f1 || echo '')"
+            if [ "$got" != "$MD5" ]; then
+                warn "post-copy md5 mismatch for '$REL' (got '${got:-unreadable}')"
+                bad=1
+            fi
+        done < "$root/MANIFEST"
+    fi
+
+    if [ "$bad" -ne 0 ] && [ -n "$prev" ] && [ -d "$SHARED_DIR/generations/$prev" ]; then
+        warn "rolling /etc back to generation $prev"
+        rsync -a --no-owner --no-group "$SHARED_DIR/generations/$prev/etc/" "$ETC_DIR/" || \
+            warn "rollback rsync ALSO failed -- /etc may hold a mix of $gen and $prev"
+        record applied "$prev"
+        [ -d /run/systemd/system ] && systemctl daemon-reload 2>/dev/null || true
+        return 1
+    fi
+    [ "$bad" -eq 0 ] || return 1
+
+    # Explicit deletion: what the previous generation placed and this one does
+    # not. Done AFTER the new files land, so a path that moved between the two
+    # is never briefly absent.
+    local p
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        # `grep ... && continue` as a bare statement is item 26's family: the list
+        # returns grep's non-zero, which under `set -e` ends the script. In an
+        # `if` condition it is inert, which is what we want.
+        if grep -qF "  $p" "$root/MANIFEST"; then continue; fi
+        if [ -s "$root/LINKS" ] && grep -qF "  $p" "$root/LINKS"; then continue; fi
+        if [ -e "$(installed_path "$p")" ] || [ -L "$(installed_path "$p")" ]; then
+            rm -f "$(installed_path "$p")"
+            log "  removed $(installed_path "$p") (dropped from the layer)"
+        fi
+    done <<< "$prev_files"
+
+    # Record what is now ours, so save_etc() can exclude it (otherwise the state
+    # export promotes the whole shared layer into per-device state within 15
+    # minutes, silently, and it stops tracking the layer -- trap A1) and so the
+    # next apply knows what to delete.
+    # mkdir FIRST. record() creates the directory itself, but this write does not
+    # go through record(), so on a box whose state export has no fleet/ yet the
+    # redirect failed and `set -e` killed the script HERE -- after rsync had
+    # already delivered the files and before anything recorded that it had. That
+    # is the worst available ordering: a partial apply with no ownership record,
+    # so the next save_etc() would promote the whole shared layer into per-device
+    # state (trap A1) and nothing would know.
+    mkdir -p "$FLEET_DIR"
+    : > "$FLEET_DIR/applied.files"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        manifest_line "$line"
+        printf '%s\n' "$REL" >> "$FLEET_DIR/applied.files"
+    done < "$root/MANIFEST"
+    if [ -s "$root/LINKS" ]; then
+        # Same two-space split as MANIFEST, not `cut -d' ' -f3-`: a target with a
+        # space in it would shift the field and silently record the wrong path.
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            printf '%s\n' "${line#*  }" >> "$FLEET_DIR/applied.files"
+        done < "$root/LINKS"
+    fi
+
+    record applied "$gen"
+    # Wall clock is recorded for humans, but the box has no RTC and no NTP, so
+    # its clock is months wrong at every boot (item 23). Uptime is the value a
+    # staleness check can actually trust.
+    record applied.at "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
+    record applied.uptime "$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo '?')"
+    # THE BOOT THIS LANDED IN, and the reason the record can be trusted at all.
+    # The record lives in /mnt/state, which persists; the CONTENT it describes is
+    # written into /etc, which is tmpfs and therefore does not. Without this
+    # field the two disagree forever after the first reboot: `applied` still
+    # names the generation, so cmd_apply's skip fires, so the layer re-delivers
+    # NOTHING -- and every check that compares applied against current, which is
+    # all of them including the monitor's primary one, reads green while the box
+    # runs the image's baked copies. Measured 2026-09-30 with the delivery
+    # target redirected to an empty directory, which is exactly the post-reboot
+    # state: rc=0, "already applied", zero files placed.
+    #
+    # An exact string compare, deliberately, rather than arithmetic on
+    # applied.uptime: no truncation to get wrong, and no clock involved (the box
+    # has no RTC -- item 23).
+    record applied.boot "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo '?')"
+    # WHO AUTHORED IT, not who applied it. The generation carries an AUTHOR file
+    # written by cubox-app on the designated writer box; this box's hostname is
+    # only the fallback for a generation staged by hand. The distinction matters
+    # when both boxes disagree about a generation -- "which box produced this"
+    # is the first question, and /etc/hostname answers the wrong one.
+    #
+    # FIRST FIELD ONLY, because AUTHOR is a TWO-FIELD record. cubox-app writes
+    # it as `printf '%s  %s\n' "$(hostname)" "$(date -u ...)"`, so the line is
+    # `cubox-1  2026-10-03T00:46:37Z` -- measured on the live layer. Recording
+    # the whole line put a timestamp inside a field whose name, and every
+    # reader, means "which box": `16-fleet-rollout.sh --status` printed
+    # `by cubox-12026-10-03T00:46:37Z` and the monitor carries it as evidence.
+    # The apply TIME is already recorded separately, just above, in
+    # `applied.at`.
+    #
+    # This is cheap to get wrong because the test fixture wrote a SINGLE token
+    # (`printf 'box-a\n'`) and so asserted the single-token answer -- a stub
+    # kinder than the real thing agreeing with the bug, item 81. The fixture
+    # now writes the real two-field shape.
+    #
+    # `|| true` IS LOAD-BEARING, not defensive padding. A generation staged BY
+    # HAND has no AUTHOR at all -- that is the ordinary case this fallback
+    # exists for -- so `head` fails, and under `set -o pipefail` the pipeline
+    # then returns 1 and `set -e` kills the applier. The visible symptom is not
+    # an error about AUTHOR: it is a HALF-APPLIED generation, because the
+    # deletion of dropped paths (above) has already happened while the
+    # ownership record (below) has not -- and `cubox-app` then reports
+    # "generation 0000 is current but this box failed to apply it". Measured
+    # 2026-10-05: dropping this guard turned the suite's `activate <gen>`
+    # check red with no message naming the cause.
+    local author
+    author="$(head -n1 "$root/AUTHOR" 2>/dev/null | awk '{print $1}' || true)"
+    record applied.writer "${author:-$(cat /etc/hostname 2>/dev/null || echo '?')}"
+    rm -f "$FLEET_DIR/shared-unavailable"
+
+    post_systemd "$root"
+    log "generation $gen applied"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# systemd, after the files land
+# ---------------------------------------------------------------------------
+#
+# daemon-reload does NOT enqueue start jobs for units newly wanted by a target
+# that is already queued. The fleet learned this the expensive way: the
+# transcode worker's wants-symlink arrives via the state restore, which is far
+# too late, and the unit sat inactive with the symlink present -- which is why
+# configs/transcode/cubox-state-save.service.d/transcode-start.conf exists at
+# all. So the applier creates the wants symlink AND starts the unit explicitly.
+
+# May this applier START a newly-delivered unit, or must it leave it alone?
+#
+# Pure on purpose: no systemd, no writes, no mounts. post_systemd() returns before
+# its own branches unless ETC_DIR is the REAL /etc -- deliberately, so that the
+# offline suite can never restart the fleet's live worker -- which means the branch
+# this guards is unreachable from any test that is permitted to run. Extracting the
+# decision is what makes it gradable at all; the suite sources this file and calls
+# it directly. Asserting the condition's inputs separately would be a retyping of
+# the rule, and a retyping agrees with any bug in the rule (item 84).
+#
+# 1 = leave it alone. The marker means "the worker has already been started during
+# THIS boot", is written by cubox-transcode.service's own ExecStartPost, and is
+# cleared by a reboot because /run is tmpfs -- so a bare `systemctl stop` is durable
+# for the rest of the boot and nothing else. cubox-state-save.service.d/
+# transcode-start.conf reads the same marker for the same reason and records the
+# measurement behind it (2026-09-24: a worker stopped at 06:23:03 was resurrected
+# mid-experiment and invalidated the run it was measuring).
+start_allowed() { # start_allowed <unit-name>
+    if [ "$1" = "cubox-transcode.service" ] && [ -e "$RUN_MARKER" ]; then
+        return 1
+    fi
+    return 0
+}
+
+post_systemd() { # post_systemd <gen-root>
+    local root="$1"
+    # Only ever touch systemd when we delivered into the REAL /etc. Under the
+    # offline suite ETC_DIR is a fixture tree, and a `systemctl restart` there
+    # would act on the real unit with the same name -- i.e. the suite would
+    # restart the fleet's live transcode worker. Guarding on the destination
+    # rather than on a test flag means the suite cannot cause that by forgetting
+    # to set something.
+    if [ "$ETC_DIR" != "/etc" ]; then
+        log "install target is $ETC_DIR, not /etc -- skipping systemd entirely"
+        return 0
+    fi
+    [ -d /run/systemd/system ] || { log "no systemd running (chroot?) -- skipping reload"; return 0; }
+
+    systemctl daemon-reload 2>/dev/null \
+        && log "systemd reloaded" \
+        || warn "systemctl daemon-reload failed -- delivered units will NOT apply"
+
+    # Which units does this generation place, and which were already active?
+    local u name was_active
+    while IFS= read -r u; do
+        [ -n "$u" ] || continue
+        name="$(basename "$u")"
+        was_active=0
+        if systemctl is-active --quiet "$name" 2>/dev/null; then was_active=1; fi
+
+        if [ "$was_active" -eq 0 ]; then
+            # Started only if something actually wants it. A unit file with no
+            # wants-symlink is a library, not a service.
+            if compgen -G "$ETC_DIR/systemd/system/*.target.wants/$name" >/dev/null 2>&1; then
+                # THE THIRD WRITER OF ONE FACT. The operator stops the worker with
+                # `systemctl stop`, which transcode-ctl documents as THE control
+                # surface. The marker means "the worker has already been started
+                # during THIS boot", and its whole purpose is that such a stop then
+                # stays durable -- measured 2026-09-24, when a worker stopped at
+                # 06:23:03 was resurrected mid-experiment and invalidated the run it
+                # was measuring. That was fixed in the drop-in; this applier is a
+                # second starter of the same unit and was left walking past the same
+                # gate, in a file whose comment at the top of this function already
+                # calls the worker out by name.
+                if ! start_allowed "$name"; then
+                    log "  NOT starting $name: $RUN_MARKER says it already started this boot, so the stop was deliberate (systemctl start overrides)"
+                    continue
+                fi
+                systemctl start --no-block "$name" 2>/dev/null \
+                    && log "  started $name (newly delivered and wanted)" \
+                    || warn "could not start $name"
+            fi
+            continue
+        fi
+
+        # Active and delivered: restart, but the transcode worker waits for a
+        # pass boundary. This is the operator's "live, but never mid-pass".
+        if [ "$name" = "cubox-transcode.service" ]; then
+            if pass_in_flight; then
+                record restart-pending "cubox-transcode.service deferred at $(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?') -- a pass is in flight"
+                log "  cubox-transcode.service NOT restarted: a pass is in flight; the 15-minute timer will retry at the next pass boundary"
+                continue
+            fi
+            rm -f "$FLEET_DIR/restart-pending"
+        fi
+        systemctl restart --no-block "$name" 2>/dev/null \
+            && log "  restarted $name" \
+            || warn "could not restart $name"
+    done < <(cd "$root" && find etc/systemd/system -maxdepth 1 -type f \
+                 \( -name '*.service' -o -name '*.timer' -o -name '*.socket' \) 2>/dev/null | LC_ALL=C sort)
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+cmd_status() {
+    # Three-valued throughout: "we could not ask" must never print as "no".
+    local gen applied st
+    printf 'cubox-shared-apply: status\n'
+    printf '  layer      %s\n' "$SHARED_DIR"
+    if mountpoint -q "$SHARED_DIR" 2>/dev/null; then
+        printf '  mount      mounted\n'
+    elif [ -r "$FLEET_DIR/shared-unavailable" ]; then
+        printf '  mount      unavailable  (%s)\n' "$(cat "$FLEET_DIR/shared-unavailable")"
+    else
+        printf '  mount      not-mounted\n'
+    fi
+
+    if gen="$(current_gen)"; then
+        printf '  current    %s\n' "$gen"
+    else
+        printf '  current    UNREADABLE  (no current pointer, or the layer is not mounted)\n'
+    fi
+
+    applied="$(read_record applied 2>/dev/null || true)"
+    if [ -n "$applied" ]; then
+        printf '  applied    %s  at %s (uptime %ss) by %s\n' \
+            "$applied" \
+            "$(read_record applied.at 2>/dev/null || echo '?')" \
+            "$(read_record applied.uptime 2>/dev/null || echo '?')" \
+            "$(read_record applied.writer 2>/dev/null || echo '?')"
+    else
+        printf '  applied    NEVER  (no record -- a state reset destroys it, item 64)\n'
+    fi
+
+    if [ -s "$FLEET_DIR/restart-pending" ]; then
+        printf '  pending    %s\n' "$(cat "$FLEET_DIR/restart-pending")"
+    fi
+
+    if [ -z "$gen" ]; then
+        st="layer-unreadable"
+    elif [ -z "$applied" ]; then
+        st="never-applied"
+    elif [ "$gen" = "$applied" ]; then
+        st="in-sync"
+    else
+        st="behind"
+    fi
+    printf '  state      %s\n' "$st"
+    return 0
+}
+
+# Make the layer readable, and say whether it is. Exists so that cubox-app (and
+# any future consumer) does not carry a second copy of the mount options above --
+# a second copy is a second chance for the two to drift (item 58). Reports the
+# MOUNT state, not the availability verdict, because those differ under the
+# offline suite's skip hook and reporting "mounted" there would be a lie.
+cmd_mount() {
+    layer_available || { warn "could not mount $SHARED_DIR from $SHARED_EXPORT"; return 1; }
+    if mountpoint -q "$SHARED_DIR"; then
+        log "$SHARED_DIR is mounted"
+    else
+        log "$SHARED_DIR is NOT mounted, but is treated as available (CUBOX_SHARED_SKIP_MOUNT=1)"
+    fi
+    return 0
+}
+
+cmd_check() { # cmd_check [<name>] -- with no name, validates what is current
+    local gen
+    layer_available || layer_unavailable "mount of $SHARED_DIR failed" 1
+    gen="${1:-}"
+    if [ -z "$gen" ]; then
+        gen="$(current_gen)" || layer_unavailable "no readable current pointer" 1
+    fi
+    if validate_gen "$gen"; then
+        log "generation $gen validates"
+        return 0
+    fi
+    log "generation $gen FAILED validation (see INVALID lines above); /etc untouched"
+    return 1
+}
+
+cmd_apply() {
+    local force="${1:-0}" gen applied
+    # ORDER IS LOAD-BEARING: this guard MUST run BEFORE the layer check, and it did
+    # not. layer_unavailable() writes a record before it exits, and record() does
+    # `mkdir -p "$FLEET_DIR"` -- which lives under $STATE_DIR. When /mnt/state is not
+    # a mountpoint it is a BAKED DIRECTORY on the read-only root, so that mkdir fails
+    # on EROFS and `set -e` kills the applier partway, exiting 1. The applier therefore
+    # died on precisely the outage its own unit is written to tolerate -- and the
+    # paragraph below described the failure in as many words while sitting too late to
+    # prevent it.
+    #
+    # T3 must be mounted, and this is a REQUIREMENT rather than a nicety. Two of
+    # this tool's guarantees cannot be honoured without it: the disjointness check
+    # reads $STATE_DIR/etc to prove T2 and T3 never name the same path, and the
+    # ownership record is written into $STATE_DIR/fleet. Refusing is the conservative
+    # choice, and it is not a boot failure: the timer retries, and a box with no T3
+    # keeps running the T1 snapshot.
+    # Its own hook, NOT `offline()`. The first version keyed this on "the install
+    # target is not /etc", which conflates two independent things -- and the test
+    # for this very guard then set a fixture ETC_DIR, made `offline` true, and the
+    # guard silently did not fire. A check that shares a switch with an unrelated
+    # check cannot be tested without disabling the other one.
+    if [ "${CUBOX_STATE_SKIP_MOUNT:-0}" != "1" ] && ! mountpoint -q "$STATE_DIR"; then
+        log "T3 ($STATE_DIR) is not mounted -- refusing to apply, because ownership and disjointness cannot be enforced; the timer will retry"
+        exit 0
+    fi
+
+    # layer_available is the ONLY authority on availability. The first draft
+    # followed it with a bare `mountpoint -q`, which is a second implementation
+    # of one question -- and it ignored the offline-suite hook, so every test
+    # below reported "layer unavailable" and exited 0. Worse, that made three
+    # checks pass VACUOUSLY: "/etc byte-identical" and "dropped path removed"
+    # were both true because nothing had been applied at all.
+    #
+    # Safe to call HERE and not before: T3 is mounted, so record() has somewhere
+    # writable to write to when the layer turns out to be unavailable.
+    layer_available || layer_unavailable "mount of $SHARED_DIR failed"
+
+    gen="$(current_gen)" || layer_unavailable "no readable current pointer under $SHARED_DIR"
+
+    applied="$(read_record applied 2>/dev/null || true)"
+
+    # The skip is scoped to THE CURRENT BOOT, not merely to the generation
+    # number. /etc is tmpfs, so a reboot wipes everything the layer placed while
+    # the record below -- which lives in the persistent per-device export --
+    # survives and still names this generation. Testing the generation alone
+    # therefore skips on every boot after the first, and the layer silently stops
+    # existing. See the applied.boot record for the measurement.
+    #
+    # An unreadable boot_id (`?`) is treated as a DIFFERENT boot, because the
+    # safe direction here is to re-apply: applying is idempotent, while skipping
+    # is the failure. Same reasoning as the layer-unavailable path -- item 46.
+    same_boot=0
+    this_boot="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo '?')"
+    if [ "$this_boot" != '?' ] \
+       && [ "$(read_record applied.boot 2>/dev/null || true)" = "$this_boot" ]; then
+        same_boot=1
+    fi
+
+    if [ "$force" -eq 0 ] && [ "$same_boot" -eq 1 ] && [ -n "$applied" ] && [ "$applied" = "$gen" ] \
+       && [ ! -s "$FLEET_DIR/restart-pending" ]; then
+        log "already on generation $gen -- nothing to do"
+        return 0
+    fi
+
+    # A deferred restart is retried even when the generation has not changed:
+    # the files landed, only the restart was held back. But only within the same
+    # boot -- after a reboot the files are gone and the full apply below is what
+    # is needed, not a restart of a unit that is already running the right code.
+    if [ "$force" -eq 0 ] && [ "$same_boot" -eq 1 ] && [ "$applied" = "$gen" ] && [ -s "$FLEET_DIR/restart-pending" ]; then
+        log "generation $gen already applied; retrying the deferred restart"
+        post_systemd "$SHARED_DIR/generations/$gen"
+        return 0
+    fi
+
+    # A fresh boot with the right generation already recorded is the normal case,
+    # not an anomaly: /etc was wiped and this is the re-delivery. Say so, because
+    # the alternative reading of this log line is "the applier is stuck in a loop".
+    if [ "$force" -eq 0 ] && [ "$same_boot" -eq 0 ] && [ "$applied" = "$gen" ]; then
+        log "generation $gen was applied in a previous boot; /etc is tmpfs, re-delivering"
+    fi
+
+    validate_gen "$gen" || { log "generation $gen FAILED validation; /etc untouched"; return 1; }
+    apply_gen "$gen" "$force"
+}
+
+# Sourced rather than executed: stop here, so a caller can reach the pure
+# predicates above. The offline suite is the only caller, and it needs it for
+# start_allowed() -- see the note on that function. Without this guard the `case`
+# below would run with the SOURCING shell's $1 and, for an unmatched argument, exit
+# the suite outright. BASH_SOURCE[0] is $0 only when executed.
+if [ "${BASH_SOURCE[0]:-$0}" != "$0" ]; then return 0; fi
+
+case "${1:-apply}" in
+    apply)   shift || true
+             force=0
+             if [ "${1:-}" = "--force" ]; then force=1; fi
+             cmd_apply "$force" ;;
+    --check) shift || true
+             cmd_check "${1:-}" ;;
+    --status) cmd_status ;;
+    --mount)  cmd_mount ;;
+    -h|--help)
+        # Print the header by STRUCTURE, not by line count. Item 57 measured six
+        # of this repo's eight --help headers stale because each was a hardcoded
+        # range -- five of them withholding or leaking real content. This stops at
+        # the first line that is neither a comment nor blank, so it cannot drift.
+        awk 'NR > 1 {
+                 if ($0 !~ /^#/ && $0 !~ /^[[:space:]]*$/) exit
+                 sub(/^# ?/, ""); print
+             }' "$0"
+        exit 0 ;;
+    *) echo "usage: cubox-shared-apply [apply [--force]|--check [<name>]|--status|--mount]" >&2; exit 2 ;;
+esac

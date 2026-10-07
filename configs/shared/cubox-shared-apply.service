@@ -1,0 +1,43 @@
+[Unit]
+Description=Apply the fleet's shared dynamic layer (T2)
+Documentation=man:systemd.special(7)
+# Runs EARLY, and both halves of that matter.
+#
+# DefaultDependencies=no, like cubox-state-restore.service: this must sit in the
+# pre-sysinit window, and the default dependencies would place it after
+# sysinit.target and pull it into the shutdown transaction.
+#
+# After=cubox-state-restore.service, not Before it. The applier reads
+# /mnt/state/etc to assert T2/T3 disjointness and writes its ownership record
+# into /mnt/state/fleet, so the per-device layer must be in place first.
+#
+# Before=basic.target, NOT Before=sysinit.target. The restore is Before=sysinit,
+# so ordering the applier before sysinit would put it in a race with the restore
+# rather than behind it. basic.target is reached after sysinit, which gives the
+# applier a window that is provably after the restore and still before anything
+# that consumes /etc.
+DefaultDependencies=no
+After=local-fs.target cubox-state-restore.service
+Before=basic.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cubox-shared-apply apply
+# Mounting an NFS export and rsyncing a small tree. 120s is generous; the mount
+# itself is bounded at 20s inside the tool.
+TimeoutStartSec=120
+# An unreachable NAS must never be able to stop a box coming up. The tool exits 0
+# when the layer is unavailable and records that it could not ask -- so this unit
+# does not go red for a NAS outage, and the timer retries. It DOES go red for a
+# generation that fails validation, which is a real defect worth seeing.
+#
+# There is deliberately no ConditionPathIsMountPoint here or on the timer. The
+# sibling state units use that condition, and for them it is right -- but here it
+# would mean "the layer is down" is never observed, only skipped, and a condition
+# that is false is not a failure (CLAUDE.md Key Constraint 3, docs/08 item 76). An
+# unobservable outage is worse than a red unit.
+Nice=5
+
+[Install]
+WantedBy=sysinit.target

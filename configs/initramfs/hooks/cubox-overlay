@@ -1,0 +1,167 @@
+#!/bin/sh
+# Build-time initramfs hook for CuBox network boot.
+#
+# Installed into the shared rootfs as
+#   /etc/initramfs-tools/hooks/cubox-overlay
+# and run by mkinitramfs when the initramfs is generated.
+#
+# It does two jobs:
+#
+#   1. Make sure everything the runtime hook (scripts/nfs-bottom/cubox-overlay)
+#      needs is present inside the initramfs image.
+#
+#   2. Generate the /etc seed archive that the runtime hook unpacks into a
+#      tmpfs at boot.
+#
+# WHY THE ARCHIVE IS BUILT HERE, and not by the rootfs build scripts: this hook
+# runs on every update-initramfs, so 01, 06 and the native worker all refresh it
+# automatically, and it is built from the very tree it is being installed into.
+# An archive generated anywhere else can go stale against the rootfs it ships
+# beside, and a stale /etc is not a degraded boot -- it is a machine whose
+# passwd, fstab and sshd_config are all silently the wrong vintage.
+#
+# WHY A SEED AT ALL: the root filesystem is a read-only NFS mount, so /etc
+# cannot be written. The runtime hook mounts a tmpfs over /etc and extracts this
+# archive into it. /etc is the ONLY tree that needs contents; every other
+# writable path is regenerable and gets an empty tmpfs.
+#
+# ---------------------------------------------------------------------------
+# KLIBC'S cpio IS EXTRACT-ONLY. Its usage string is `Usage: %s [-V] -i [<
+# archive]` -- there is no -d, no -p, no -m, and the only format it reads is
+# newc. Two consequences shape the commands at the bottom of this file:
+#
+#   * The destination can only be the CURRENT DIRECTORY, hence the `cd`.
+#   * Every directory must appear BEFORE its children, because cpio cannot
+#     create a parent on demand. `find`'s traversal is pre-order, so this holds
+#     by construction. `-mindepth 1` keeps the "." entry out of the archive,
+#     which cpio would otherwise try to create as a file named ".".
+#
+# Do NOT be tempted to move the archive generation to the runtime side: the
+# runtime initramfs has no tar, no gzip and no sed, and cannot write to the
+# image anyway.
+#
+# This is GNU cpio, on the build side. The build side is the only place a GNU
+# tool is available.
+# ---------------------------------------------------------------------------
+
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+    prereqs) prereqs; exit 0 ;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+# The runtime hook does its mounting with klibc's /bin/mount, whose dialect
+# differs from util-linux's, and with klibc's own /bin/nfsmount for the NFS
+# part (klibc's mount cannot mount NFS at all -- NFS dropped the legacy
+# mount(2) interface in Linux 5.6, so `mount -t nfs` gets EINVAL). Both are
+# already part of the klibc userland in the image; copy_exec is for the
+# library dependencies.
+#
+# NOTE: /bin/mount here is NOT guaranteed to be built with overlayfs support,
+# and it no longer needs to be. Nothing in this initramfs uses overlayfs.
+copy_exec /bin/mount /bin/mount
+
+copy_exec /sbin/modprobe /sbin/modprobe
+
+# Modules required before the real root exists.
+#
+# `overlay` is deliberately absent. The runtime hook used to stack a tmpfs
+# overlay over the NFS root and that is gone: overlayfs over an NFSv3 lower
+# makes EVERY non-root read fail with EOPNOTSUPP (95), which took down
+# jellyfin.service, apt's _apt sandbox and every User= unit on the fleet.
+# See docs/08 item 22 for the measurement matrix.
+manual_add_modules nfs
+manual_add_modules nfsv3
+manual_add_modules sunrpc
+manual_add_modules af_packet
+
+# --- the /etc seed archive --------------------------------------------------
+#
+# Refuse to build a poison archive. A truncated or empty /etc becoming the live
+# /etc at boot produces a box that cannot resolve a user or mount a filesystem --
+# and this fleet has no serial console to fix one from. Better to fail the build.
+if [ ! -s /etc/passwd ]; then
+    echo "cubox-overlay: /etc/passwd is missing or empty; refusing to build the seed archive" >&2
+    exit 1
+fi
+if [ ! -s /etc/nsswitch.conf ]; then
+    echo "cubox-overlay: /etc/nsswitch.conf is missing or empty; refusing to build the seed archive" >&2
+    exit 1
+fi
+if ! command -v cpio >/dev/null 2>&1; then
+    echo "cubox-overlay: cpio is not installed; cannot build the seed archive" >&2
+    exit 1
+fi
+
+mkdir -p /usr/lib/cubox
+( cd /etc && find . -mindepth 1 -print0 | cpio -0 -o -H newc --quiet \
+    > /usr/lib/cubox/etc.cpio )
+
+# T1's OWNERSHIP RECORD, written in the same breath as the archive it describes
+# and for the same /etc, so the two cannot disagree about what the image owns.
+# Paths are relative to /etc, sorted, one per line.
+#
+# The consumer is configs/state/cubox-state:save_systemd(), which must decide
+# whether a path under /etc/systemd/system is the image's, the shared layer's, or
+# the box's own. Without this it cannot tell, and it used to guess by saving
+# everything -- which let the state export shadow the image for every baked unit
+# (item 86).
+#
+# A plain list rather than parsing etc.cpio at runtime, deliberately: cpio is NOT
+# in the image's package set (provision-rootfs.sh installs no such package), so
+# the running box has no guaranteed way to read the archive it is carrying.
+# `find` and `grep -qxF` are coreutils and are.
+( cd /etc && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort ) \
+    > /usr/lib/cubox/etc.list
+
+# Check IT too, for the reason the archive check below gives, and with a floor
+# that is deliberately loose: this is a diagnostic input, not boot-critical. An
+# empty list is not fatal here -- save_systemd() reads it as "T1 owns nothing"
+# and says so -- but shipping one silently would reintroduce item 86 on every box
+# at once, so it is worth refusing the build over.
+CUBOX_LIST_ENTS="$(wc -l < /usr/lib/cubox/etc.list 2>/dev/null || echo 0)"
+if [ "${CUBOX_LIST_ENTS:-0}" -lt 100 ]; then
+    echo "cubox-overlay: the /etc ownership list is implausible (${CUBOX_LIST_ENTS:-0} entries); refusing to ship it" >&2
+    exit 1
+fi
+
+# Check the RESULT, not just the exit status. `> file` creates the file before
+# find or cpio can fail, so a broken pipe leaves a plausible-looking empty
+# archive behind and a zero exit from the pipeline's last stage is no evidence
+# that anything was written. This is the failure shape that would ship a device
+# nobody can log into.
+CUBOX_SEED_SIZE="$(wc -c < /usr/lib/cubox/etc.cpio 2>/dev/null || echo 0)"
+CUBOX_SEED_ENTS="$(cpio -t --quiet < /usr/lib/cubox/etc.cpio 2>/dev/null | wc -l)"
+if [ "${CUBOX_SEED_ENTS:-0}" -lt 100 ] || [ "${CUBOX_SEED_SIZE:-0}" -lt 10000 ]; then
+    echo "cubox-overlay: the seed archive is implausible (${CUBOX_SEED_SIZE:-0} bytes, ${CUBOX_SEED_ENTS:-0} entries); refusing to ship it" >&2
+    exit 1
+fi
+
+# An UPPER bound too, and it exists because the lower bound above is blind to the
+# new failure mode. The seed is /etc -- and it is extracted into a 64 M tmpfs that
+# is RAM on a box with 2 GB. The floor catches a truncated archive; nothing caught
+# the opposite, a seed that quietly swallowed something enormous. The live risk is
+# now concrete rather than theoretical: the shared dynamic layer DELIVERS into
+# /etc, so a build that ran with the layer's mount live would archive whatever
+# happened to be in /etc at the time -- including, if anyone ever points an app
+# tree at the wrong tier, a whole application. That boots once, fills RAM, and
+# then fails in whatever way "out of memory" happens to take on this board.
+#
+# The numbers are generous on purpose: this is a sanity gate, not a budget. The
+# seed MEASURED 1,529,344 bytes / 878 entries on both live boxes (2026-09-29), so
+# 24 MB is ~16x and 4000 entries ~4.5x -- room for the image to grow several
+# times over while still firing long before the 64 M tmpfs is at risk. A gate that
+# fires on a healthy build gets loosened until it means nothing (item 72's
+# permanent false FAIL), so it is set where it can only be right.
+if [ "${CUBOX_SEED_SIZE:-0}" -gt 25165824 ] || [ "${CUBOX_SEED_ENTS:-0}" -gt 4000 ]; then
+    echo "cubox-overlay: the seed archive is TOO LARGE (${CUBOX_SEED_SIZE:-0} bytes, ${CUBOX_SEED_ENTS:-0} entries)." >&2
+    echo "cubox-overlay: /etc is a 64 M tmpfs; this looks like bulk content (an app tree, a cache)" >&2
+    echo "cubox-overlay: that belongs in the shared layer or an app prefix, not in the image's /etc." >&2
+    exit 1
+fi
+
+echo "cubox-overlay: /etc seed archive: ${CUBOX_SEED_SIZE} bytes, ${CUBOX_SEED_ENTS} entries"
+
+exit 0

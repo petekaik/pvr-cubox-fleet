@@ -1,0 +1,54 @@
+# Files taken aside before the monitor split (2026-09-23). Local only.
+.backup-20260923/
+
+# Python bytecode from the monitor's suites. The monitor moved out entirely
+# (see ~/projects/sentinel) but a stray checkout of its tests would leave these.
+__pycache__/
+*.pyc
+
+.DS_Store
+
+# Claude Code's per-machine permission grants. `.local.json` means "not shared".
+.claude/settings.local.json
+
+# The site. This repo is PUBLISHED and the addresses of a particular LAN are not
+# part of the design -- they are parameters of one deployment of it. Every script
+# that needs one reads it from here; no file in the tree carries a real address.
+# `.env.example` is committed and carries the same keys with documentation-range
+# placeholders.
+#
+# Named exactly, NOT `.env*`: that glob would also swallow the committed
+# `.env.example`, and a fresh clone would then have no template at all.
+.env
+.env.local
+
+# Site-specific documents, withheld from publication but KEPT ON DISK. Both are
+# ABOUT this LAN rather than about the design: the baseline is an inventory of
+# the operator's network (hosts, operating systems, RAM, disk, SSH users), and
+# the deploy prompt is the original task brief restating the same map. Neither
+# has much to say to a reader who is not deploying into this network, and a
+# rewritten baseline would describe nothing at all.
+#
+# THE RULE BELOW *IS* WHAT WITHHOLDS THEM, and it only started working when the
+# history was re-initialised on 2026-10-07. Before that both files were TRACKED
+# from the initial commit, and gitignore does not apply to tracked files -- so
+# the entries you are reading were inert, `git archive HEAD` still shipped both
+# documents, and a push would have published them. That cost us a pass.
+#
+# If either is ever `git add -f`'d or added before its ignore rule exists, this
+# block goes inert again and will not say so. The tell is the same as before:
+# while they are correctly withheld, `git status` says nothing about either file,
+# because they are untracked AND ignored. A mention of one means it is back in
+# the index -- check with `git ls-files docs/ prompt-deploy-cubox.txt`, which must
+# print nothing.
+docs/00-network-baseline.md
+prompt-deploy-cubox.txt
+
+# BELT AND BRACES, NOT THE FIRST LINE OF DEFENCE.
+#
+# The monitor's private key was DELETED from this tree when the monitor moved
+# to ~/projects/sentinel; its live copy is ~/.ssh/cubox-monitor_ed25519, which
+# the sentinel repo's deploy.sh reads. Nothing here should ever re-create this
+# path. If it does, this entry keeps it out of history -- and `git status`
+# staying quiet about it is the tell that it came back.
+configs/monitor/ssh/id_ed25519

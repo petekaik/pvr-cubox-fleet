@@ -1,0 +1,452 @@
+#!/bin/bash
+# /usr/local/sbin/cubox-state
+#
+# Restore or save per-device state between the NFS state export and the live
+# filesystem.
+#
+# The root filesystem is a read-only NFS root whose only writable paths are the
+# tmpfs mounts the boot hook places over /etc, /tmp, /var/tmp, /var/log and
+# /build, so everything written at runtime lives in RAM and is lost on reboot.
+# This tool is how per-device identity and the transcode worker's state survive.
+#
+# The state export is mounted read-write at /mnt/state by the initramfs hook
+# (configs/initramfs/scripts/nfs-bottom/cubox-overlay).
+#
+# Usage: cubox-state restore|save
+
+set -euo pipefail
+
+STATE_DIR="${CUBOX_STATE_DIR:-/mnt/state}"
+ACTION="${1:-}"
+
+# The live /etc this saves FROM. Overridable for the same reason STATE_DIR is,
+# and deliberately the same variable name and meaning as cubox-shared-apply's:
+# 03-build-state.sh's offline suite drives this script's save path against
+# fixture trees. Without the seam the only way to exercise the deletion below is
+# on a live box, which is this repo's most-repeated way of shipping a loop
+# nobody ever ran.
+ETC_DIR="${CUBOX_ETC_DIR:-/etc}"
+
+# T1's OWNERSHIP RECORD: the image's own inventory of the /etc it seeds at every
+# boot, written beside etc.cpio by configs/initramfs/hooks/cubox-overlay. Read
+# fresh on every save, so it always describes the image THIS box is running --
+# which is the point, and is what makes a rebuild's changed units actually land.
+T1_ETC_LIST="${CUBOX_T1_ETC_LIST:-/usr/lib/cubox/etc.list}"
+
+log() { echo "cubox-state: $*"; }
+
+# Does T1 own this path? $1 is relative to /etc, e.g. "systemd/system/fstab".
+# A MISSING list answers "no", i.e. it degrades to the pre-split behaviour of
+# saving everything rather than to saving nothing. That direction is chosen on
+# purpose: a box running an image from before this seam existed keeps working
+# exactly as it did, and save_systemd() says so out loud when it happens.
+is_t1() {
+    [ -s "$T1_ETC_LIST" ] || return 1
+    grep -qxF "$1" "$T1_ETC_LIST" 2>/dev/null
+}
+
+# Does T2 own this path? $1 is relative to the STATE ROOT, so it begins "etc/".
+# The applier's own record, rewritten wholesale on every apply.
+is_t2() {
+    [ -s "$STATE_DIR/fleet/applied.files" ] || return 1
+    grep -qxF "$1" "$STATE_DIR/fleet/applied.files" 2>/dev/null
+}
+
+# Config files that make this device itself. Kept as a directory tree mirroring
+# / so restore is a plain merge.
+restore_etc() {
+    [ -d "$STATE_DIR/etc" ] || { log "no stored /etc, first boot?"; return 0; }
+    log "restoring /etc from $STATE_DIR/etc"
+    # T2 and T3 are DISJOINT BY CONTRACT -- the shared layer's applier refuses a
+    # generation whose etc/ path also exists in this tree -- so this restore and
+    # the layer's own apply cannot disagree about a path. That is what makes the
+    # ordering between them irrelevant, and the ordering is otherwise unsolvable:
+    # the layer's mount is an automount attached to remote-fs.target, which is
+    # reached AFTER sysinit, so "restore T3, then apply T2, both before sysinit"
+    # is not achievable. Disjointness removes the requirement rather than
+    # satisfying it. If you ever find a path in both, the fix is to move it to
+    # one tier, never to reorder these two.
+    rsync -a --no-owner --no-group "$STATE_DIR/etc/" /etc/
+
+    # Writing /etc/hostname is not enough: systemd sets the runtime hostname
+    # before sysinit.target, which is where this runs. Without this the box is
+    # called whatever the shared rootfs was built with.
+    if [ -s /etc/hostname ]; then
+        hostname "$(cat /etc/hostname)" 2>/dev/null \
+            && log "hostname set to $(cat /etc/hostname)" \
+            || log "WARNING: could not set the runtime hostname"
+    fi
+
+    # EVERY systemd unit or drop-in delivered by the rsync above is invisible to
+    # systemd until it reloads. systemd caches unit configuration at startup, and
+    # this restore runs long after networking.service and the transcode unit
+    # have been read -- so without this the files land on disk and silently do
+    # nothing. docs/08 item 27 is the worked example: the two `ExecStop=`
+    # drop-ins that stop shutdown from flushing eth0's address (and hanging the
+    # box, since / is NFS) sat on disk, unread, and a reboot appeared to fix the
+    # problem only because the drop-ins had been staged by hand and reloaded
+    # first. `systemctl show -p NeedDaemonReload` said `yes` throughout.
+    #
+    # A unit picks the files up without this only by accident -- when it happens
+    # to be loaded lazily after this point. Template instances such as
+    # ifup@eth0.service do, which is exactly why the ifup@eth0 half of that fix
+    # appeared to work while the networking.service half did not.
+    #
+    # Guarded on /run/systemd/system, which exists only when systemd is PID1, so
+    # this is a no-op if the tool is ever run against a chroot or a build tree.
+    #
+    # This reload is ALSO what makes a delivered /etc/fstab take effect. It
+    # re-runs systemd's generators, including systemd-fstab-generator, which is
+    # what turns fstab lines into .mount/.automount units. Without it a restored
+    # fstab is a file on disk that nothing has read -- the same silent-inert
+    # failure as the units above, with the mounts instead of the units.
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload 2>/dev/null \
+            && log "systemd reloaded (delivered unit changes are now live)" \
+            || log "WARNING: systemctl daemon-reload failed -- restored units will NOT apply"
+    fi
+}
+
+# restore_jellyfin() lived here. Retired 2026-09-25 with the bare-metal Jellyfin
+# server. An older state export may still carry var/lib/jellyfin; nothing reads
+# it now, and 03-build-state.sh no longer creates it.
+
+# ---------------------------------------------------------------------------
+# /etc/systemd/system: three tiers in ONE path, split by OWNERSHIP
+# ---------------------------------------------------------------------------
+# This directory used to be one member of the plain rsync loop above, copied
+# RECURSIVELY. That promoted the box's ENTIRE systemd tree into per-device state
+# -- the image's own units, its drop-ins, its distro masks, every .wants/
+# directory -- and restore_etc() runs before anything else and wins. So from the
+# first save tick onward the export's copy of a BAKED unit shadowed the image's,
+# silently, because the two copies are byte-identical until the image changes.
+#
+# The trap arms on the next rebuild: an edit to any baked unit lands in the
+# image, ships, reboots, and the box keeps running the old one out of its own
+# export. Measured 2026-10-04 -- both exports carried ~25 image-owned entries,
+# including the item 27 shutdown drop-ins, the item 54 start gate and the item 61
+# TimeoutStopSec unit. Two of those paths were ALSO written by 03-build-state.sh
+# and by provision-rootfs.sh, and the two writers' copies had already drifted
+# apart in their comments. Item 86.
+#
+# SPLIT BY OWNERSHIP, NEVER BY FILE TYPE. The image bakes masks (`ln -sf
+# /dev/null`) and .wants symlinks as well as regular files, so "save the
+# symlinks" reproduces the same bug one type over. The two records already
+# exist:
+#
+#   T1  $T1_ETC_LIST                     the image's inventory of the /etc it
+#                                        seeds at EVERY boot
+#   T2  $STATE_DIR/fleet/applied.files   the layer's record of what it delivered
+#
+# Anything in neither is T3 -- the box made it (a `systemctl enable` symlink, a
+# mask an operator added) -- and it is the ONLY thing saved here.
+#
+# WHY THIS IS A SPLIT AND NOT A LOSS: /etc is tmpfs seeded from the image's cpio
+# archive at every boot, so an image-owned path is present whether or not this
+# saves it. Not saving it does not withhold it; it stops the export SHADOWING it.
+# Verified before relying on it: the deployed nfsroot carries all four drop-in
+# directories and the seed archive contains them (`grep -c` on etc.cpio).
+save_systemd() {
+    local src="$ETC_DIR/systemd/system" dst="$STATE_DIR/etc/systemd/system"
+    [ -d "$src" ] || return 0
+    mkdir -p "$dst"
+
+    if [ ! -s "$T1_ETC_LIST" ]; then
+        log "WARNING: no T1 inventory at $T1_ETC_LIST -- saving the WHOLE systemd"
+        log "         tree, which is the pre-item-86 behaviour. Image-owned units"
+        log "         in this export will shadow the image after the next rebuild."
+    fi
+
+    local rel _kept=0 _dropped=0
+
+    # THE DELETE RUNS FIRST, and that ordering is load-bearing twice over. The
+    # save below can only ADD, so deleting afterwards would leave a promoted path
+    # in place for the whole window between the two; and deleting is what REPAIRS
+    # a box whose export was promoted before this fix landed -- precisely the two
+    # boxes this ran against. `-depth` so children are considered before their
+    # parents and an emptied directory can actually go. rmdir, not rm -rf: it
+    # fails harmlessly on a directory that still holds something else, such as a
+    # per-device wants symlink beside an image-owned one.
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        if is_t1 "systemd/system/$rel" || is_t2 "etc/systemd/system/$rel"; then
+            rm -f "$dst/$rel" 2>/dev/null || true
+            rmdir "$dst/$rel" 2>/dev/null || true
+            _dropped=$((_dropped + 1))
+        fi
+    done < <( cd "$dst" && find . -depth -mindepth 1 | sed 's|^\./||' )
+
+    # Then save what is left, which is T3 by construction.
+    #
+    # DIRECTORIES ARE CREATED, NEVER COPIED, and that is not a shortcut -- it is
+    # the fix for a bug this loop had on its first draft. Both `cp -a` and
+    # `rsync -a` copy a source directory INTO a destination directory that
+    # already exists (`rsync -a A B` with B present gives B/A), so the second
+    # save tick produced `hand-made.service.d/hand-made.service.d`. The walk
+    # already visits every entry, and `find` lists a directory before its
+    # contents, so creating the directory here and letting the children arrive on
+    # their own turns are the whole job. `test-state-build.sh` drives the save
+    # TWICE for this reason; a single-run test calls the broken version green.
+    #
+    # `! -L` because -d follows a symlink: a symlink pointing at a directory must
+    # be saved as the link it is, not recreated as a directory.
+    while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        is_t1 "systemd/system/$rel" && continue
+        is_t2 "etc/systemd/system/$rel" && continue
+        if [ -d "$src/$rel" ] && [ ! -L "$src/$rel" ]; then
+            mkdir -p "$dst/$rel"
+        else
+            mkdir -p "$dst/$(dirname "$rel")"
+            cp -a "$src/$rel" "$dst/$rel"
+        fi
+        _kept=$((_kept + 1))
+    done < <( cd "$src" && find . -mindepth 1 | sed 's|^\./||' )
+
+    if [ "$_dropped" -gt 0 ]; then
+        log "de-promoted $_dropped image/layer-owned path(s) out of the state export"
+    fi
+    [ "$_kept" -gt 0 ] && log "saved $_kept per-device systemd path(s)"
+    unset _kept _dropped
+}
+
+save_etc() {
+    mkdir -p "$STATE_DIR/etc"
+    # Only the per-device files. Copying all of /etc would drag in machine
+    # noise and make the state export impossible to read.
+    #
+    # fstab IS here, and that reversed a decision this file used to state
+    # explicitly ("Deliberately NOT fstab"). The old reasoning was that the
+    # fleet-wide mounts are baked into the shared rootfs because this restore runs
+    # after local-fs.target, and so could not mount them in time. That reasoning
+    # was right about BOOT-TIME mounts and wrong about these ones: /mnt/recordings
+    # and /mnt/transcoded both carry `noauto,x-systemd.automount`, so they are not
+    # part of local-fs.target at all -- nothing mounts them until something reads
+    # the path. An automount that appears late is mounted late, which is exactly
+    # what an automount is for.
+    #
+    # What makes it live is the `systemctl daemon-reload` at the end of
+    # restore_etc(). daemon-reload RE-RUNS THE GENERATORS, systemd-fstab-generator
+    # among them, so the mount and automount units for a newly-arrived fstab are
+    # created then. Without that reload a delivered fstab would sit on disk,
+    # unread, and every mount would be missing -- item 27's shape exactly, one
+    # file over. (The reload is what CREATES the units; what STARTS them is this
+    # unit's ordering relative to remote-fs.target. Both halves are load-bearing
+    # and the MEASURED note below covers the second, which is the subtle one.)
+    #
+    # Why it is wanted: the rootfs is read-only and /etc is tmpfs seeded from the
+    # image's cpio archive, so a mount-point change used to require a full rebuild
+    # and redeploy. With fstab in the state export it is an edit plus a reboot --
+    # and the reboot is what saves it, via the shutdown unit. That is the workflow
+    # the operator asked for, and it is the reason this file is delivered rather
+    # than only baked.
+    #
+    # NOTE FOR WHOEVER EDITS IT: the delivered file is the WHOLE of /etc/fstab, not
+    # a merge with the image's copy. An edit that drops a line drops that mount.
+    # The image's version is the default and is what a first boot uses.
+    #
+    # MEASURED 2026-09-25 on cubox-1 (systemd 252, Debian 12 armhf). This used to
+    # say VERIFY BEFORE RELYING ON THIS and demand a hand-run proof, because it
+    # was asserted from documentation and this project's record on "should work"
+    # is poor. The recipe at the end of this comment was then run verbatim:
+    #   - daemon-reload DOES create the unit -- tmp-fstabtest.automount appeared,
+    #     UnitFileState=generated, FragmentPath=/run/systemd/generator/...;
+    #   - systemd created remote-fs.target.requires/tmp-fstabtest.automount
+    #     alongside it, which is the hook that gets such a unit STARTED at boot;
+    #   - starting it by hand mounted the export and listed its contents;
+    #   - and the restore was idempotent -- fstab came back byte-identical, the
+    #     test unit was gone, both real automounts still active.
+    #
+    # THE PART THAT READS AS A FAILURE AND IS NOT. On an ALREADY BOOTED box,
+    # daemon-reload creates the new unit and leaves it `inactive dead`: reading
+    # the mountpoint mounts nothing. That is expected, not a defect. Nothing
+    # re-starts a target that is already active, and remote-fs.target went active
+    # hours ago. It is also not the delivery path -- the delivery path is
+    # edit-plus-REBOOT, and at boot the ordering runs the other way:
+    # cubox-state-restore.service is After=local-fs.target but Before=sysinit.target,
+    # while remote-fs.target is WantedBy=multi-user.target (after basic.target,
+    # itself after sysinit.target). The restore therefore completes BEFORE
+    # remote-fs.target starts, so the .requires symlink above is already in place
+    # and remote-fs.target pulls the new automount up with it. Measured on the
+    # boot of 2026-09-25: restore started 14:06:55Z, remote-fs.target active
+    # 14:07:00Z.
+    #
+    # COROLLARY, and the reason CLAUDE.md carried the opposite conclusion for a
+    # while: this works for the data mounts because they are AUTOMOUNTS, and it
+    # would NOT work for a boot-time mount. A local filesystem with no `noauto`
+    # belongs to local-fs.target, which the restore runs after -- those stay baked
+    # into the image, and that is why.
+    #
+    # The recipe APPENDS a throwaway automount and then puts the file back. Do not
+    # shorten it to a `>` — that replaces the whole file and takes /mnt/recordings
+    # and /mnt/transcoded with it, which is the failure the warning above is about.
+    # /tmp is used as the mountpoint because it is tmpfs and writable, so the
+    # directory can actually be created; the real mountpoints are on the read-only
+    # root and could not be. Re-run it if this file's fstab handling is ever
+    # touched again.
+    #
+    #     cp /etc/fstab /tmp/fstab.bak
+    #     mkdir -p /tmp/fstabtest
+    #     echo '192.0.2.50:/share/CACHEDEV1_DATA/Programs/pvr/media/recordings /tmp/fstabtest nfs vers=3,tcp,ro,nolock,noauto,x-systemd.automount 0 0' >> /etc/fstab
+    #     systemctl daemon-reload
+    #     systemctl list-units --type=automount | grep fstabtest   # unit must exist
+    #     ls /tmp/fstabtest | head                                 # proves it MOUNTS
+    #     cp /tmp/fstab.bak /etc/fstab && systemctl daemon-reload  # put it back
+    #
+    # The second check is the one that matters. A unit appearing only proves the
+    # generator ran; reading the path is what proves the automount fires.
+    #
+    # systemd/system is NOT in this list: it is three tiers in one path, and it
+    # is split by ownership in save_systemd() below rather than copied whole.
+    #
+    # hostname, hosts and network are purely T3: the image deliberately bakes none of
+    # them. (provision-rootfs.sh:101 says "NO hostname, NO /etc/network/interfaces, NO
+    # Jellyfin" -- it never names /etc/hosts, which this comment attributed to it until
+    # 2026-10-06. The conclusion stands and the citation did not: this loop copies all
+    # four paths unconditionally by design, so nothing depended on it.) And fstab is
+    # a DELIBERATE T3-over-T1 exception: the image ships a default and the export
+    # is meant to win, which is the edit-plus-reboot mount workflow. So neither
+    # of those belongs under the ownership test.
+    for path in hostname hosts network fstab; do
+        if [ -e "$ETC_DIR/$path" ]; then
+            mkdir -p "$STATE_DIR/etc/$(dirname "$path")"
+            rsync -a --no-owner --no-group "$ETC_DIR/$path" "$STATE_DIR/etc/$(dirname "$path")/"
+        fi
+    done
+    # Per-device SSH host keys only, never the shared authorised_keys.
+    for key in "$ETC_DIR"/ssh/ssh_host_*; do
+        [ -e "$key" ] || continue
+        mkdir -p "$STATE_DIR/etc/ssh"
+        rsync -a --no-owner --no-group "$key" "$STATE_DIR/etc/ssh/"
+    done
+
+    save_systemd
+
+    # -----------------------------------------------------------------------
+    # Undo any promotion of the shared dynamic layer (T2) into per-device state
+    # -----------------------------------------------------------------------
+    # THE `systemd/system` rsync ABOVE IS A TRAP, and this is the fix for it.
+    # It copies /etc/systemd/system RECURSIVELY, and the shared layer delivers
+    # units and drop-ins into exactly that directory -- so within one 15-minute
+    # tick every unit the layer had placed became per-device state. The
+    # consequence is not merely untidy: the state export is restored BEFORE the
+    # layer is applied, so the promoted copy is what the box actually runs, the
+    # generation stops mattering, and `SharedLayerApplied` reads green while the
+    # fleet is frozen on whatever was current the first time each box saved.
+    # Self-reinforcing, silent, and it defeats the entire tier.
+    #
+    # A post-save removal rather than rsync --exclude-from, deliberately. An
+    # exclude only prevents NEW promotion; it does nothing about a tree that
+    # already contains promoted files from a save that ran before this fix
+    # landed, and those are precisely the boxes that need repairing. Deleting
+    # after the copy repairs them on the next tick.
+    #
+    # The list is the layer's own ownership record, which the applier rewrites
+    # wholesale on every apply -- so a path the layer has stopped delivering
+    # disappears from this list at the same moment it disappears from /etc.
+    #
+    # Read with `IFS= read -r`, never a word-split loop: item 51 measured a
+    # default-IFS split silently TRUNCATING a path containing a space, and a
+    # truncated path here is worse than a truncation elsewhere -- it is an
+    # `rm -f` aimed at a path that exists for another reason.
+    if [ -s "$STATE_DIR/fleet/applied.files" ]; then
+        _removed=0
+        while IFS= read -r rel; do
+            [ -n "$rel" ] || continue
+            # Defence in depth. The applier validates every relpath it records
+            # (no absolute, no "..", no newline), so this should be unreachable
+            # -- but this loop's whole job is to delete files, and a corrupted
+            # record must not be able to aim it anywhere but into this tree.
+            case "$rel" in
+                /*|*..*) log "WARNING: refusing to de-promote unsafe path '$rel'"; continue ;;
+            esac
+            # $STATE_DIR mirrors /, NOT /etc. The recorded relpath already begins
+            # `etc/`, so the join is "$STATE_DIR/$rel" -- and it was written as
+            # "$STATE_DIR/etc/$rel" until 2026-09-30, which prepends a SECOND
+            # `etc/`, tests a path that cannot exist, and removes nothing. The
+            # guard was deployed, md5-identical to the repo, and inert: _removed
+            # stayed 0, so the log line below never printed, so nothing anywhere
+            # reported a problem. Measured on both boxes -- the whole of
+            # /etc/systemd/system came back into both exports on the first save
+            # tick after the layer applied, and `16 --diff` named three paths a
+            # box had "already been cleaned of".
+            #
+            # A path-join bug is invisible to every check that reads the same
+            # expression, which is why the post-condition below re-tests from the
+            # CONTRACT (a recorded relpath mirrors into the export at
+            # "$STATE_DIR/$rel") instead of re-running this test.
+            if [ -e "$STATE_DIR/$rel" ] || [ -L "$STATE_DIR/$rel" ]; then
+                rm -f "$STATE_DIR/$rel"
+                _removed=$((_removed + 1))
+            fi
+        done < "$STATE_DIR/fleet/applied.files"
+        if [ "$_removed" -gt 0 ]; then
+            log "de-promoted $_removed shared-layer path(s) out of the state export"
+        fi
+        # The post-condition, and the reason this loop can no longer fail
+        # silently. It re-derives the destination from the CONTRACT -- a recorded
+        # relpath mirrors into the export at "$STATE_DIR/$rel" -- instead of
+        # re-running the expression above. That distinction is the whole point:
+        # a verification that re-runs the code it checks agrees with any bug in
+        # that code, which is precisely how an off-by-one-directory join survived
+        # being deployed to two boxes. This one disagrees with a wrong join, and
+        # it costs a second pass over a seven-line file.
+        #
+        # A survivor means the export still shadows the shared layer, which is
+        # item 77 read backwards, so it is worth a line in the journal rather
+        # than a count nobody checks.
+        _survived=0
+        while IFS= read -r rel; do
+            [ -n "$rel" ] || continue
+            case "$rel" in /*|*..*) continue ;; esac
+            if [ -e "$STATE_DIR/$rel" ] || [ -L "$STATE_DIR/$rel" ]; then
+                log "WARNING: '$rel' survived de-promotion -- the state export still shadows the shared layer"
+                _survived=$((_survived + 1))
+            fi
+        done < "$STATE_DIR/fleet/applied.files"
+        unset _removed _survived
+    fi
+}
+
+# checkpoint_db() and save_jellyfin() lived here. Retired 2026-09-25 along with
+# the bare-metal Jellyfin server.
+#
+# What went with them is worth naming, because it was real work on a real
+# subject. checkpoint_db flushed SQLite's WAL so a copy taken from a *running*
+# Jellyfin was self-consistent. save_jellyfin refused to persist a data
+# directory whose *.db files were zero bytes -- the fingerprint of a crash loop
+# which, once copied into the export, became permanent, because the restore put
+# the broken databases back on every boot. Measured on cubox-1 2026-09-19
+# (docs/08 item 34).
+#
+# None of that applies to a fleet with no Jellyfin on it. Should Jellyfin ever
+# come back to these boxes, this is the shape its persistence code must have.
+
+# Everything above is definitions and everything below is the program, so the
+# file can be SOURCED to drive one function against fixture trees. That is not a
+# convenience: save_systemd() DELETES, and scripts/test-state-build.sh is the
+# only place that deletion can be exercised without a live box and a real
+# mountpoint. A deletion loop with no test is this repo's most-repeated way of
+# shipping a guard that was never reachable (items 80, 84).
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+
+    if ! mountpoint -q "$STATE_DIR"; then
+        log "$STATE_DIR is not mounted; nothing to do"
+        exit 0
+    fi
+
+    case "$ACTION" in
+        restore)
+            restore_etc
+            log "restore complete"
+            ;;
+        save)
+            save_etc
+            log "save complete"
+            ;;
+        *)
+            echo "Usage: $0 restore|save" >&2
+            exit 2
+            ;;
+    esac
+fi
