@@ -45,7 +45,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 BUILD_DIR="${BUILD_DIR:-$HOME/cubpxe-build}"
-TARBALL_NAME="cubox-rootfs-bookworm-armhf.tar.gz"
+TARBALL_NAME="cubox-rootfs-trixie-armhf.tar.gz"
 TARBALL="$BUILD_DIR/$TARBALL_NAME"
 ROOTFS_SRC="$REPO_DIR/configs/rootfs"
 MAKE_JOBS="${MAKE_JOBS:-4}"
@@ -164,7 +164,7 @@ if (( STATUS_ONLY )); then
     run_in_rootfs '
         echo "  debian_version: $(cat $ROOTFS/etc/debian_version 2>/dev/null || echo MISSING)"
         echo "  cubox-state:    $( [ -e $ROOTFS/usr/local/sbin/cubox-state ] && echo present || echo MISSING)"
-        echo "  vpu ffmpeg:     $( [ -x $ROOTFS/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg ] && echo installed || echo absent)"
+        echo "  vpu ffmpeg:     $( [ -x $ROOTFS/usr/bin/ffmpeg ] && echo installed || echo absent)"
         echo "  policy-rc.d:    $( [ -e $ROOTFS/usr/sbin/policy-rc.d ] && echo PRESENT-still-in-place || echo absent)"
         echo "  kernel:         $( (ls $ROOTFS/boot/vmlinuz-* 2>/dev/null || true) | xargs -r -n1 basename | tr "\n" " ")"
         echo "  initrd:         $( (ls $ROOTFS/boot/initrd.img-* 2>/dev/null || true) | xargs -r -n1 basename | tr "\n" " ")"
@@ -210,18 +210,23 @@ echo "    (set MAKE_JOBS to change; each job is an emulated armhf gcc)"
 echo ""
 echo "==> Step 1/3: remove the retired Jellyfin server"
 run_in_rootfs '
-    # SAME ALLOW-LIST AS THE STEP-3 GATE, deliberately: everything
-    # jellyfin-named goes, and /usr/lib/jellyfin-ffmpeg-v4l2 -- our own VPU
-    # FFmpeg build, which is not a package and which the fleet depends on -- is
-    # the single thing allowed to remain. The cleaner and the checker are
-    # therefore two uses of ONE criterion and cannot disagree about what is
-    # permitted. That is the rule item 69 was written for.
+    # TOTAL, since 2026-10-09: everything jellyfin-named goes, with no
+    # exception. This scan used to spare the fleet own VPU FFmpeg build -- the
+    # one path under a Jellyfin-named prefix that had to survive, a non-package
+    # path the fleet depended on --
+    # and that single exception is what made the criterion weak: it said "one
+    # of these may live here", which is exactly the condition the retirement was
+    # meant to end (item 69). FFmpeg is now the fleet own mainline build at the
+    # packaging locations (/usr/bin/ffmpeg, /usr/lib/arm-linux-gnueabihf), so
+    # nothing jellyfin-named is permitted and cleaner and checker are again two
+    # uses of ONE criterion.
     #
-    # -xdev IS LOAD-BEARING, in both this scan and the gate. run_in_rootfs
-    # bind-mounts /build at $ROOTFS/build, and the staged copy under it holds
-    # configs/rootfs/install-jellyfin.sh -- a jellyfin-named file, in the
-    # build inputs, that must NOT be deleted and must NOT fail the build.
-    # Without -xdev this scan would rm the staged scripts step 2 needs.
+    # -xdev IS STILL LOAD-BEARING. run_in_rootfs bind-mounts /build at
+    # $ROOTFS/build to stage the build inputs; that is a DIFFERENT filesystem
+    # from the target tree, and a scan that follows it is scanning the build
+    # host, not the image. Nothing jellyfin-named is staged there any more, so
+    # this is no longer about sparing a specific file -- it is the rule that the
+    # criterion is applied to the TREE, never to the machinery around it.
     #
     # NOTE THE QUOTING. This entire body is single-quoted at the call site, so
     # no apostrophe may appear anywhere in it, and the patterns below use double
@@ -230,8 +235,7 @@ run_in_rootfs '
     # Packages first, so dpkg stays consistent with the filesystem. Matched by
     # PATTERN rather than by a list of names, for the same reason as the scan:
     # a stale tree may carry a jellyfin package nobody predicted, and this also
-    # catches jellyfin-ffmpeg7, the retired server dependency. Both of those
-    # live under prefixes that the v4l2 allow-list does not cover.
+    # catches jellyfin-ffmpeg7, the retired server dependency.
     JPKGS=$(dpkg-query -W "jellyfin*" 2>/dev/null | cut -f1 || true)
     for pkg in $JPKGS; do
         echo "    purging retired package: $pkg"
@@ -240,9 +244,7 @@ run_in_rootfs '
 
     # Then the filesystem, which is what catches the empty directory. Belt and
     # braces for a tree whose dpkg is already confused, too.
-    STALE=$(find "$ROOTFS" -xdev -iname "*jellyfin*" \
-        ! -path "$ROOTFS/usr/lib/jellyfin-ffmpeg-v4l2" \
-        ! -path "$ROOTFS/usr/lib/jellyfin-ffmpeg-v4l2/*" 2>/dev/null || true)
+    STALE=$(find "$ROOTFS" -xdev -iname "*jellyfin*" 2>/dev/null || true)
     if [ -n "$STALE" ]; then
         printf "%s\n" "$STALE" | while read -r p; do
             [ -n "$p" ] || continue
@@ -256,9 +258,7 @@ run_in_rootfs '
     # Report what is left, so the operator sees the outcome here rather than
     # only as a step-3 failure hours later. This is a report, NOT the gate: the
     # gate stays in step 3, where it grades the FINAL tree.
-    LEFT=$(find "$ROOTFS" -xdev -iname "*jellyfin*" \
-        ! -path "$ROOTFS/usr/lib/jellyfin-ffmpeg-v4l2" \
-        ! -path "$ROOTFS/usr/lib/jellyfin-ffmpeg-v4l2/*" 2>/dev/null | wc -l)
+    LEFT=$(find "$ROOTFS" -xdev -iname "*jellyfin*" 2>/dev/null | wc -l)
     echo "    jellyfin-named paths remaining: $LEFT (0 expected)"
 '
 
@@ -302,38 +302,33 @@ run_in_rootfs '
         /bin/sh /usr/sbin/update-initramfs -c -k all
 
     echo "--- sanity checks"
-    test -x "$ROOTFS/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg" \
-        || { echo "ERROR: VPU FFmpeg missing" >&2; exit 1; }
+    test -x "$ROOTFS/usr/bin/ffmpeg" \
+        || { echo "ERROR: VPU FFmpeg missing (expected the fleet own build at /usr/bin/ffmpeg)" >&2; exit 1; }
     # SCAN, not a single path. This used to test /usr/bin/jellyfin alone, which
     # was too narrow to catch what the 2026-09-25 retirement actually left
     # behind -- jellyfin-web and jellyfin-server still installed as packages,
     # 60 MB of web assets, jellyfin-ffmpeg7, an apt source and keyring. The
-    # native path carries the full account; the shape is the same here: name
-    # the one thing that is ALLOWED and fail on everything else, so a leftover
-    # nobody predicted still fails closed.
+    # native path carries the full account; the shape is the same here: fail on
+    # ANY jellyfin-named path, so a leftover nobody predicted still fails closed.
+    #
+    # It named one ALLOWED path until 2026-10-09, and that exception went with
+    # the fleet FFmpeg move to the packaging locations: there is nothing
+    # jellyfin-named left to allow.
     #
     # NOTE THE QUOTING. Every line here sits inside the single-quoted body of
     # run_in_rootfs (see the call above), so a single apostrophe or a pair of
     # single quotes around the find pattern would end that string early and
     # surface as a syntax error hundreds of lines further down. That is
     # docs/08-forensic-lessons.md item 25, and it is why this comment is
-    # worded the way it is and why the patterns below use double quotes.
+    # worded the way it is and why the pattern below uses double quotes.
     #
-    # This does NOT make the emulated path safe against a stale volume -- 06
-    # never runs provision-rootfs.sh, so it cannot REMOVE what an old build
-    # left. It only refuses to publish it.
-    # This gate grades the FINAL tree, after the FFmpeg build, and it is
-    # deliberately still a REFUSAL. Step 1 now strips the retired server out of
-    # a stale volume, so this is the backstop rather than the only defence:
-    # reaching this line means step 1 did not remove something it should have,
-    # and an unexplained leftover is exactly what must not be published. The
-    # earlier revision of this comment said 06 could never remove -- true when
-    # it was written, false since step 1 gained the removal above.
-    REMNANT=$(find "$ROOTFS" -xdev -iname "*jellyfin*" \
-        ! -path "$ROOTFS/usr/lib/jellyfin-ffmpeg-v4l2" \
-        ! -path "$ROOTFS/usr/lib/jellyfin-ffmpeg-v4l2/*" 2>/dev/null)
+    # Step 1 strips the retired server out of a stale volume, so this is the
+    # backstop rather than the only defence: reaching this line means step 1 did
+    # not remove something it should have, and an unexplained leftover is
+    # exactly what must not be published.
+    REMNANT=$(find "$ROOTFS" -xdev -iname "*jellyfin*" 2>/dev/null)
     if [ -n "$REMNANT" ]; then
-        echo "ERROR: jellyfin-named files remain in the tree, and only /usr/lib/jellyfin-ffmpeg-v4l2 may." >&2
+        echo "ERROR: jellyfin-named files remain in the tree, and none may." >&2
         echo "The server was retired on 2026-09-25, and step 1 of this script" >&2
         echo "removes it, so this tree defeated that removal:" >&2
         echo "$REMNANT" | sed "s/^/  /" >&2

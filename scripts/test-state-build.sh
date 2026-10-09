@@ -32,6 +32,10 @@
 #
 # Run: bash scripts/test-state-build.sh        (exit 0 iff all checks pass)
 #
+# The scripts under test are overridable, so a MUTATED copy can be graded from a
+# scratch path instead of being written over the real one:
+#   B03=/path/to/mutated-03.sh   B02=/path/to/mutated-02.sh   bash scripts/test-state-build.sh
+#
 # MUTATION-TESTED, six for six red plus a green control. Measured 2026-09-29,
 # each as a separate run against a mutated copy in scripts/ (a copy in the repo
 # root resolves REPO_DIR one level too high and 03's own preflight refuses, which
@@ -423,6 +427,66 @@ gone "no nested copy after a second save" \
      "$SSTATE/etc/systemd/system/hand-made.service.d/hand-made.service.d"
 there "…and the drop-in is still correct" \
       "$SSTATE/etc/systemd/system/hand-made.service.d/override.conf"
+
+echo
+echo "== B02: 02's boot-artifact backup =="
+# The three in-place cp's in 02's setup mode overwrite zImage/initrd/dtb with no
+# backup, so a rootfs rollback would pair nfsroot.old with a newer kernel than it
+# was built against. The block these cases grade is EXTRACTED from 02 rather than
+# retyped (item 84: a verification that re-types the code it checks agrees with
+# any bug in that code).
+#
+# Two arms, and they fail in opposite directions on purpose. Arm 1 goes red if
+# the `-e "$BOOTBACKUP"` guard is dropped (an existing backup gets clobbered).
+# Arm 2 goes red if the capture is dropped (a fresh tree never gets one). A
+# single arm would be green against the other arm's bug.
+B02SRC="${B02:-$REPO/scripts/02-prepare-pxe.sh}"
+BODY="$(awk '/boot-artifact backup \(docs\/11/{f=1} f{print} f&&/^    fi$/{exit}' "$B02SRC")"
+
+# Vacuity guard (items 45/56): if the anchors drift, BODY is empty and every
+# case below would pass against nothing at all. That is the failure mode this
+# line exists to convert into a red.
+case "$BODY" in
+    *'BOOTBACKUP='*) ok "the block was extracted from 02 (not empty)" ;;
+    *) bad "B02 extraction found no BOOTBACKUP assignment -- anchors have drifted" ;;
+esac
+case "$BODY" in
+    *'cp -a "$TFTP_ROOT/$bf"'*) ok "…and it is the capture arm, not a stub" ;;
+    *) bad "B02 extraction is missing the capture line" ;;
+esac
+
+run_b02() {   # run the extracted block with a fixture TFTP_ROOT
+    ( PATH="$BIN:$PATH" TFTP_ROOT="$1" DTB="$1/imx6q-cubox-i.dtb" \
+      bash -c "$BODY" ) 2>&1
+}
+
+# --- arm 1: an existing backup is NOT overwritten ---------------------------
+rm -rf "$ROOT/b02"; mkdir -p "$ROOT/b02/tftp" "$ROOT/b02/cubpxe-boot-backup"
+echo "NEW-KERNEL"   > "$ROOT/b02/tftp/zImage"
+echo "ORIGINAL-KERNEL" > "$ROOT/b02/cubpxe-boot-backup/zImage"
+out="$(run_b02 "$ROOT/b02/tftp")"
+chk "arm 1: the saved kernel is untouched" "ORIGINAL-KERNEL" \
+    "$(cat "$ROOT/b02/cubpxe-boot-backup/zImage")"
+gone "arm 1: nothing was added to the existing backup" \
+     "$ROOT/b02/cubpxe-boot-backup/initrd.img"
+says "$out" "NOT overwritten" "arm 1: and it says it skipped the backup"
+
+# --- arm 2 (CONTROL): a fresh tree MUST capture all three --------------------
+rm -rf "$ROOT/b02"; mkdir -p "$ROOT/b02/tftp"
+for bf in zImage initrd.img imx6q-cubox-i.dtb; do echo "boot-$bf" > "$ROOT/b02/tftp/$bf"; done
+out="$(run_b02 "$ROOT/b02/tftp")"
+for bf in zImage initrd.img imx6q-cubox-i.dtb; do
+    chk "arm 2: $bf was captured, byte for byte" \
+        "$(cat "$ROOT/b02/tftp/$bf")" "$(cat "$ROOT/b02/cubpxe-boot-backup/$bf" 2>/dev/null)"
+done
+
+# --- arm 3: an EMPTY tftp root leaves no marker ------------------------------
+# The marker must not be created where there was nothing to save, or the next
+# run -- the one really about to overwrite a previous boot set -- would skip the
+# capture for good.
+rm -rf "$ROOT/b02"; mkdir -p "$ROOT/b02/tftp"
+out="$(run_b02 "$ROOT/b02/tftp")"
+gone "arm 3: no empty backup marker was left behind" "$ROOT/b02/cubpxe-boot-backup"
 
 echo
 echo "Summary: $PASS passed, $FAIL failed"

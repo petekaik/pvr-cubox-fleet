@@ -54,7 +54,7 @@ MOUNTPOINT="${MOUNTPOINT:-/build/scratch}"
 LABEL="${LABEL:-CUBOXBUILD}"
 DISK="${DISK:-}"
 FILESYSTEM="${FILESYSTEM:-ext4}"
-DEBIAN_SUITE="${DEBIAN_SUITE:-bookworm}"
+DEBIAN_SUITE="${DEBIAN_SUITE:-trixie}"
 DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://deb.debian.org/debian}"
 FORCE="${FORCE:-0}"
 # -j3, raised from -j2 on 2026-10-04. See the measured note at step 9: the old
@@ -400,6 +400,21 @@ if [ "$FORCE" = "1" ]; then
 fi
 
 if [ -e "$TARGET/etc/debian_version" ]; then
+    # REUSE IS SUITE-AWARE, and that is load-bearing rather than tidy. The test
+    # used to be "debian_version exists", so a tree left behind by a build of a
+    # DIFFERENT suite was reused in silence and the run would publish an image of
+    # the old release while every log line named the new one. That is not
+    # hypothetical: docs/12 task 3 moves the fleet bookworm -> trixie, and the
+    # scratch tree on cubox-1 predates it, so the first trixie run would have
+    # found a bookworm tree and reused it.
+    #
+    # It refuses rather than wiping: FORCE=1 already means "discard the tree and
+    # debootstrap again", and a run that destroys a 1.6 GB tree because a
+    # variable changed is a surprise nobody asked for.
+    HAVE_SUITE="$(sed -n 's/^VERSION_CODENAME=//p' "$TARGET/etc/os-release" 2>/dev/null | head -1)"
+    if [ "$HAVE_SUITE" != "$DEBIAN_SUITE" ]; then
+        die "the tree at $TARGET is '$HAVE_SUITE' (debian_version $(cat "$TARGET/etc/debian_version" 2>/dev/null)), not '$DEBIAN_SUITE'. Re-run with --force to wipe it and debootstrap again."
+    fi
     echo "    reusing existing tree at $TARGET ($(cat "$TARGET/etc/debian_version"))"
 else
     # Native debootstrap runs both stages directly -- there is no --foreign
@@ -553,10 +568,11 @@ log "step 8: install Jellyfin -- RETIRED, deliberately a no-op"
 # 9 and 10 would quietly invalidate it -- a pointer to the wrong thing is worse
 # than no pointer.
 #
-# install-jellyfin.sh is still staged and still in the repo, marked retired. It
-# is NOT dead weight: it holds the measured account of why armhf is pinned at
-# jellyfin-server 10.10.7 and why an unpinned install resolves to a mismatched
-# server/web pair. Read it before proposing to install Jellyfin on armhf again.
+# The installer it used to chroot is gone from the repo as of 2026-10-09. It
+# held the measured account of why armhf is pinned at jellyfin-server 10.10.7
+# and why an unpinned install resolves to a mismatched server/web pair, and
+# item 30 now states that finding itself instead of citing the file. Read the
+# item before proposing to install Jellyfin on armhf again.
 log "          (no Jellyfin server install: retired 2026-09-25)"
 
 # ---------------------------------------------------------------------------
@@ -756,9 +772,11 @@ in_target() { chroot "$TARGET" /bin/sh -c "$1"; }
 # none of it: the build passed this gate, and published every byte of it.
 #
 # A gate that names what it forbids can only forbid what someone thought of. This
-# one names what it ALLOWS -- the VPU FFmpeg prefix, the single jellyfin-named
-# thing this fleet keeps -- and fails on everything else, so a leftover nobody
-# predicted still fails closed.
+# one names what it ALLOWS -- and as of 2026-10-09 it allows NOTHING. It used to
+# spare the VPU FFmpeg prefix, under a Jellyfin name, and the single
+# jellyfin-named thing this fleet kept; FFmpeg is now the fleet's own mainline
+# build at the packaging locations, so there is no such path left and the scan is
+# total (docs/12 task 3, item 69).
 #
 # The dpkg half catches the mirror image: a package still installed whose files
 # were removed by hand. That is not hypothetical -- it is exactly the state the
@@ -767,12 +785,12 @@ in_target() { chroot "$TARGET" /bin/sh -c "$1"; }
 #
 # /build is excluded because it is the build's own scaffolding: mounted over the
 # tree while the build runs, empty by the time the image is tarred. It carries
-# the staged sources, install-jellyfin.sh among them, and none of that ships.
-in_target 'test -z "$(find / -xdev -iname "*jellyfin*" -not -path "/usr/lib/jellyfin-ffmpeg-v4l2" -not -path "/usr/lib/jellyfin-ffmpeg-v4l2/*" -not -path "/build/*" 2>/dev/null)"' \
-    || die "jellyfin-named files remain in the tree, and only /usr/lib/jellyfin-ffmpeg-v4l2 may -- the retirement did not complete. Run the tree scan by hand to see them; do not publish."
+# the staged sources, and none of that ships.
+in_target 'test -z "$(find / -xdev -iname "*jellyfin*" -not -path "/build/*" 2>/dev/null)"' \
+    || die "jellyfin-named files remain in the tree -- the retirement did not complete. Run the tree scan by hand to see them; do not publish."
 in_target 'test -z "$(dpkg-query -W 2>/dev/null | grep -i jellyfin)"' \
     || die "a jellyfin package is still installed in the tree -- the retirement did not complete"
-in_target 'test -x /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg' || die "VPU FFmpeg missing"
+in_target 'test -x /usr/bin/ffmpeg' || die "VPU FFmpeg missing (expected the fleet's own build at the packaging location -- docs/11)"
 in_target 'test -e /usr/local/sbin/cubox-state'           || die "state machinery missing"
 in_target 'test ! -e /usr/sbin/policy-rc.d'               || die "policy-rc.d still present"
 in_target 'test -e /etc/modules-load.d/cubox-vpu.conf'    || die "VPU module list missing"

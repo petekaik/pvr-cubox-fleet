@@ -40,7 +40,7 @@ fleet_require CUBOX_2_IP  "cubox-2's address"
 BUILD_DIR="${BUILD_DIR:-$HOME/cubpxe-build}"
 CUBOX_USER="${CUBOX_USER:-root}"
 SSH_KEY="${SSH_KEY:-}"
-TARBALL_NAME="cubox-rootfs-bookworm-armhf.tar.gz"
+TARBALL_NAME="cubox-rootfs-trixie-armhf.tar.gz"
 TARBALL="$BUILD_DIR/$TARBALL_NAME"
 # Must match TARGET in configs/rootfs/native-build-worker.sh. It is under /build
 # because / is a read-only NFS root and /mnt cannot be written to -- see the note
@@ -113,7 +113,7 @@ fi
 echo "    verifying the tree before we ship it"
 MISSING=""
 for f in /usr/bin/apt \
-         /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg \
+         /usr/bin/ffmpeg \
          /usr/local/sbin/cubox-state \
          /etc/modules-load.d/cubox-vpu.conf \
          /mnt/transcoded; do
@@ -144,21 +144,30 @@ fi
 # an apt source and keyring -- and it was a scan of this shape, run by hand,
 # that caught it.
 #
-# ALLOW-list, not block-list, for the same reason as the two build-path copies:
-# the VPU FFmpeg prefix is the only jellyfin-named thing this fleet keeps, so a
-# leftover nobody predicted still fails closed.
+# ALLOW-list, not block-list, for the same reason as the two build-path copies --
+# except that as of 2026-10-09 the allow-list is EMPTY. It used to spare the VPU
+# FFmpeg prefix, which was the only
+# jellyfin-named path the fleet kept; FFmpeg is now the fleet's own mainline
+# build at the packaging locations, so nothing jellyfin-named is allowed and the
+# scan is total.
+#
+# That exception was the weakness, not the safety: it said "one of these may
+# live here", and this gate is a RETYPING of the same rule provision-rootfs.sh
+# and native-build-worker.sh carry (item 84 -- a verification that retypes the
+# code it checks agrees with any bug in it, so a rule change has to land in all
+# three). It moves here in the same change as theirs for exactly that reason.
 #
 # Three answers, not two, exactly like the policy-rc.d check below: `if remote
 # ...` would read a dead ssh as "no remnants", which is the direction that ships
 # a bad tree.
 JREMNANTS=""
 JRC=0
-JREMNANTS="$(remote "chroot $TARGET /bin/sh -c 'find / -xdev -iname \"*jellyfin*\" -not -path \"/usr/lib/jellyfin-ffmpeg-v4l2\" -not -path \"/usr/lib/jellyfin-ffmpeg-v4l2/*\" -not -path \"/build/*\" 2>/dev/null'")" || JRC=$?
+JREMNANTS="$(remote "chroot $TARGET /bin/sh -c 'find / -xdev -iname \"*jellyfin*\" -not -path \"/build/*\" 2>/dev/null'")" || JRC=$?
 case "$JRC" in
     0) if [[ -n "$JREMNANTS" ]]; then
            echo "ERROR: the tree still carries the retired Jellyfin server:" >&2
            echo "$JREMNANTS" | sed 's/^/         /' >&2
-           echo "Only /usr/lib/jellyfin-ffmpeg-v4l2 may remain. Do not deploy." >&2
+           echo "No jellyfin-named path may remain. Do not deploy." >&2
            echo "Fix configs/rootfs/provision-rootfs.sh and rebuild, or clean the tree and re-verify." >&2
            exit 1
        fi ;;

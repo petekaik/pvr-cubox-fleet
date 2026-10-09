@@ -1,11 +1,11 @@
 #!/bin/bash
 # 01-build-rootfs.sh
-# Build the shared Debian 12 (bookworm) armhf rootfs for the CuBox fleet.
+# Build the shared Debian 13 (trixie) armhf rootfs for the CuBox fleet.
 #
 # Runs Docker on the Mac, using debootstrap + QEMU user emulation.
 #
 # Output:
-#   ~/cubpxe-build/cubox-rootfs-bookworm-armhf.tar.gz   (the deployable artifact)
+#   ~/cubpxe-build/cubox-rootfs-trixie-armhf.tar.gz   (the deployable artifact)
 #
 # The unpacked tree lives in the Docker volume "cubox-rootfs", never on the Mac.
 # A bind-mounted macOS directory is nodev, and debootstrap refuses to install
@@ -30,7 +30,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 BUILD_DIR="${BUILD_DIR:-$HOME/cubpxe-build}"
-TARBALL_NAME="cubox-rootfs-bookworm-armhf.tar.gz"
+TARBALL_NAME="cubox-rootfs-trixie-armhf.tar.gz"
 TARBALL="$BUILD_DIR/$TARBALL_NAME"
 INITRAMFS_SRC="${INITRAMFS_SRC:-$REPO_DIR/configs/initramfs}"
 STATE_SRC="${STATE_SRC:-$REPO_DIR/configs/state}"
@@ -137,7 +137,7 @@ if [[ "$IMAGE_ARCH" != "$HOST_ARCH" ]]; then
         echo "  building $DOCKER_IMAGE for $HOST_ARCH (first run only)"
     fi
     docker build -t "$DOCKER_IMAGE" - <<'DOCKERFILE'
-FROM debian:bookworm
+FROM debian:trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
         debootstrap qemu-user-static binfmt-support \
         ca-certificates \
@@ -306,7 +306,7 @@ docker run --rm --privileged \
 
         echo "--- debootstrap (armhf, second stage under qemu)"
         rm -rf "$ROOTFS"/* "$ROOTFS"/.[!.]* 2>/dev/null || true
-        debootstrap --arch armhf --foreign bookworm "$ROOTFS" \
+        debootstrap --arch armhf --foreign trixie "$ROOTFS" \
             http://deb.debian.org/debian
 
         # Belt and braces for the above, and insurance against a rerun over a

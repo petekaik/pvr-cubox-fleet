@@ -124,7 +124,7 @@ REMOTE
 # ---------------------------------------------------------------------------
 deploy)
 # ---------------------------------------------------------------------------
-TARBALL="$BUILD_DIR/cubox-rootfs-bookworm-armhf.tar.gz"
+TARBALL="$BUILD_DIR/cubox-rootfs-trixie-armhf.tar.gz"
 if [[ ! -f "$TARBALL" ]]; then
     echo "ERROR: $TARBALL not found. Run ./scripts/01-build-rootfs.sh first." >&2
     exit 1
@@ -598,6 +598,34 @@ else
             exit 1
         fi
     done
+
+    # ---- boot-artifact backup (docs/11, "Rollback") -------------------------
+    # The three cp's below are IN PLACE and leave no backup, so rolling the
+    # rootfs back would pair nfsroot.old with a NEWER kernel than it was built
+    # against -- a box that boots, badly, with no obvious cause. Save what is
+    # here before the first overwrite.
+    #
+    # Created ONCE and never refreshed: refreshing would overwrite the original
+    # with an already-updated set, which is exactly the state a rollback needs
+    # to leave. ${TFTP_ROOT%/*} is $BACKUP_SHARE/$TFTP_SHARE, spelled as a
+    # parameter expansion so nothing has to be spawned to compute it.
+    BOOTBACKUP="${TFTP_ROOT%/*}/cubpxe-boot-backup"
+    if [ -e "$BOOTBACKUP" ]; then
+        echo "  boot backup already present, NOT overwritten: $BOOTBACKUP"
+    else
+        mkdir -p "$BOOTBACKUP"
+        for bf in zImage initrd.img "$(basename "$DTB")"; do
+            if [ -f "$TFTP_ROOT/$bf" ]; then
+                cp -a "$TFTP_ROOT/$bf" "$BOOTBACKUP/$bf"
+                echo "  boot backup: $bf"
+            fi
+        done
+        # Nothing was there to save (a first setup against an empty TFTP root).
+        # Drop the empty marker so the NEXT run -- the one that really is about
+        # to overwrite a previous boot set -- still gets its chance to capture.
+        rmdir "$BOOTBACKUP" 2>/dev/null || true
+        echo "  boot backup -> $BOOTBACKUP"
+    fi
 
     cp "$KERNEL" "$TFTP_ROOT/zImage"
     cp "$INITRD" "$TFTP_ROOT/initrd.img"

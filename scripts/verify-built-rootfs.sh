@@ -30,7 +30,7 @@ set -euo pipefail
 VOLUME="${VOLUME:-cubox-rootfs}"
 IMAGE="${IMAGE:-cubox-rootfs-builder}"
 BUILD_DIR="${BUILD_DIR:-$HOME/cubpxe-build}"
-TARBALL="$BUILD_DIR/cubox-rootfs-bookworm-armhf.tar.gz"
+TARBALL="$BUILD_DIR/cubox-rootfs-trixie-armhf.tar.gz"
 
 FAIL=0
 note() { printf '  %s\n' "$*"; }

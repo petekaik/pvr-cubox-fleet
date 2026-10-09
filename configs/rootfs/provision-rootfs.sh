@@ -536,9 +536,13 @@ mkdir -p /mnt/shared
 # Storage-NAS, and these boxes are transcoding appliances. Nothing on the fleet
 # reads those paths, so do not re-add them.
 #
-# The VPU FFmpeg at /usr/lib/jellyfin-ffmpeg-v4l2 is NOT part of that removal.
-# The transcode worker is its only caller now, and it must stay -- see
-# build-ffmpeg.sh, whose deps and source are independent of the server package.
+# Until 2026-10-09 this note went on to carve out ONE exception: the VPU FFmpeg
+# at a Jellyfin-named private prefix, which the transcode worker called and which
+# therefore had to stay. That path is gone -- FFmpeg is now the fleet's own
+# mainline build at the PACKAGING locations (/usr/bin/ffmpeg, libraries in
+# /usr/lib/arm-linux-gnueabihf; docs/11, docs/12 task 3) -- so there is no
+# jellyfin-named path this image keeps. The exception is not narrowed, it is
+# deleted, and the scan at the end of the removal block below is TOTAL.
 
 # --- Retired server: REMOVE it, do not merely stop installing it -------------
 # The distinction is load-bearing, and getting it wrong is silent. This block
@@ -661,34 +665,41 @@ rm -f /var/lib/apt/lists/repo.jellyfin.org_*
 rm -f /var/lib/dpkg/info/jellyfin-web.* /var/lib/dpkg/info/jellyfin-server.*
 
 # --- jellyfin-ffmpeg7: the retired server's FFmpeg dependency ----------------
-# A different thing from the server, and from OUR FFmpeg, so it gets its own
-# block rather than another name in the list above.
+# A different thing from the server, so it gets its own block rather than another
+# name in the list above.
 #
 # `jellyfin-ffmpeg7` (stock 7.1.1-2-bookworm, 32.6 MB installed) arrived as a
 # DEPENDENCY of `apt install jellyfin`. Nothing in this script installs it, so a
 # fresh tree does not have it -- which makes it pure drift on a REUSED tree, and
 # the native path reuses trees on purpose (native-build-worker.sh step 4).
 # Measured on cubox-1, 2026-09-25: present, `install ok installed`, owning
-# /usr/lib/jellyfin-ffmpeg/** -- 80 paths under a prefix one letter away from the
-# one this fleet actually keeps.
+# /usr/lib/jellyfin-ffmpeg/**.
+#
+# This block KEEPS REMOVING rather than merely asserting, and that is deliberate
+# (docs/11, "Out of scope"): a tree built before 2026-09-25 can still carry it,
+# and those trees are exactly the ones the native path reuses. A purge costs a
+# few stats on a clean tree; turning it into a refusal would instead spend a full
+# build to discover a stale tree, which is the mistake item 71 records.
+#
+# It used to be framed as a hazard because the stock package's prefix is one
+# letter away from the Jellyfin-named prefix the fleet's own build lived at, the
+# one path that had to survive. Both halves of that are history as of
+# 2026-10-09: the fleet's FFmpeg is at the packaging locations, so nothing
+# jellyfin-named survives at all (see the total scan below).
 #
 # Removing it is safe, and that was measured rather than assumed:
 #
 #   * nothing depends on it. Full reverse-dependency scan over every installed
 #     package: no Depends, Recommends or Pre-Depends anywhere names it.
-#   * our ffmpeg does not link to it. The binary carries
-#     RUNPATH=/usr/lib/jellyfin-ffmpeg-v4l2/lib, and an ldd sweep over the binary,
-#     ffprobe and all 25 shared objects in the custom prefix resolves nothing
-#     into /usr/lib/jellyfin-ffmpeg/ and reports nothing missing.
+#   * the worker hard-codes the FFmpeg path (FF= and FFPROBE= in
+#     configs/transcode/worker.sh), now /usr/bin/ffmpeg with a one-release
+#     fallback, and that fallback names the old -v4l2 prefix -- never this one.
 #   * no file under /etc, /usr/local, /usr/lib/systemd or /lib/systemd
 #     references the stock path.
-#   * the worker hard-codes the -v4l2 path (FF= and FFPROBE= in
-#     configs/transcode/worker.sh) and has no software fallback, so nothing on
-#     the fleet would ever execute this binary.
 #
-# READ THIS BEFORE EDITING: /usr/lib/jellyfin-ffmpeg-v4l2 is the VPU build this
-# whole fleet exists for. Every path below is an exact literal with no glob, so
-# none of them can match the -v4l2 prefix. Do not "tidy" these into a wildcard.
+# Every path below is an exact literal with no glob. That mattered when a
+# similarly-named prefix had to be spared; it is kept because a wildcard here
+# would still be a scan that removes whatever it happens to match.
 if dpkg -s jellyfin-ffmpeg7 >/dev/null 2>&1; then
     echo "provision-rootfs: purging jellyfin-ffmpeg7 (the retired server's FFmpeg dependency)"
     dpkg --purge --force-all jellyfin-ffmpeg7 >/dev/null 2>&1 || true
@@ -697,6 +708,30 @@ rm -f  /usr/share/jellyfin-ffmpeg        # a symlink to the directory below
 rm -rf /usr/lib/jellyfin-ffmpeg
 rm -rf /usr/share/doc/jellyfin-ffmpeg7
 rm -f  /var/lib/dpkg/info/jellyfin-ffmpeg7.*
+
+# --- the total scan ---------------------------------------------------------
+# The removal above is driven by LISTS, and a list can only remove what someone
+# thought of. This is the backstop, and it is TOTAL: after this point in the
+# build there is no jellyfin-named path the image is allowed to keep, so anything
+# that matches is a build failure rather than something to manage.
+#
+# It was an allow-list until 2026-10-09 -- one `-not -path` naming the fleet's
+# own Jellyfin-named prefix -- and that exception made the assertion weak: it said "one of these
+# may live here", which is exactly the condition the retirement was meant to end
+# (item 69). With FFmpeg at the packaging locations the exception has nothing to
+# name.
+#
+# /build is excluded: it is the build's own scaffolding, holding provision-rootfs.sh
+# itself, and on the native path it also contains the scratch tree being built.
+# None of it ships. /proc and /sys are excluded for the obvious reason -- they are
+# bind-mounts into a live system, not parts of the image.
+if find / -xdev -iname '*jellyfin*' -not -path '/proc/*' -not -path '/sys/*' -not -path '/build/*' 2>/dev/null | grep -q .; then
+    echo "ERROR: jellyfin-named files remain in the tree. The retirement did not complete." >&2
+    echo "       Nothing jellyfin-named is allowed in this image any more -- see the" >&2
+    echo "       note above. The survivors:" >&2
+    find / -xdev -iname '*jellyfin*' -not -path '/proc/*' -not -path '/sys/*' -not -path '/build/*' 2>/dev/null >&2
+    exit 1
+fi
 
 # /build is where 07-build-native.sh stages its sources and writes its log; the
 # boot hook mounts a tmpfs over it. A read-only root cannot create the
