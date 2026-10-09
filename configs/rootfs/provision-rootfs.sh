@@ -692,8 +692,10 @@ rm -f /var/lib/dpkg/info/jellyfin-web.* /var/lib/dpkg/info/jellyfin-server.*
 #   * nothing depends on it. Full reverse-dependency scan over every installed
 #     package: no Depends, Recommends or Pre-Depends anywhere names it.
 #   * the worker hard-codes the FFmpeg path (FF= and FFPROBE= in
-#     configs/transcode/worker.sh), now /usr/bin/ffmpeg with a one-release
-#     fallback, and that fallback names the old -v4l2 prefix -- never this one.
+#     configs/transcode/worker.sh) as /usr/bin/ffmpeg -- with no candidate list
+#     and no fallback at all as of 2026-10-09 (docs/12 task 8; the one-release
+#     fallback that named the old -v4l2 prefix was deleted with the move to the
+#     packaging locations). Nothing names a prefix any more, this one included.
 #   * no file under /etc, /usr/local, /usr/lib/systemd or /lib/systemd
 #     references the stock path.
 #

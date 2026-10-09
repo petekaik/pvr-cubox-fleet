@@ -12,7 +12,7 @@
 # file that direct-plays at 1.36x on 24 CPU-s -- a 15x reduction. The lever is
 # not a faster transcode; it is removing the reason Jellyfin transcodes at all.
 #
-# Pipeline (docs/04 Test 5, item 41 variant A, item 49):
+# Pipeline (docs/08 item 41 variant A, item 49):
 #   software decode -> yadif=0:-1:0 -> h264_v4l2m2m -> AAC -> mp4
 # measured at 0.327x realtime, 628 CPU-s per 60 s of source, 127 MB peak RSS.
 #

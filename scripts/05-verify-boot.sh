@@ -1304,13 +1304,26 @@ verify_one() {
             #
             # Three-valued like everything else in this block (item 32): a
             # dropped ssh must not read as "nothing is unresolved", which is the
-            # false PASS this whole file exists to avoid.
-            local lrc=0
-            remote "$CUBOX_IP" "ldd $ff 2>/dev/null | grep -q 'not found'" || lrc=$?
+            # false PASS this whole file exists to avoid -- and neither must an
+            # `ldd` that never ran. The obvious form, `ldd $ff 2>/dev/null |
+            # grep -q 'not found'`, returns GREP's status, so "ldd answered and
+            # found nothing unresolved" and "ldd produced no answer at all" both
+            # arrive as rc=1: the same collapse one level down (items 46/62),
+            # found by the branch review of 2026-10-09. The output is therefore
+            # captured and SHAPE-tested -- a real ldd run prints a `=>` table --
+            # and stderr is kept rather than discarded, so `ldd: command not
+            # found` cannot arrive as an empty and therefore "clean" answer.
+            local ldd_out lrc=0
+            ldd_out="$(remote "$CUBOX_IP" "ldd $ff 2>&1")" || lrc=$?
             case $lrc in
-            0)   bad "$ff resolves a library from outside the default loader path" ;;
-            1)   info "ldd: every shared library resolves, with no RPATH" ;;
             255) unknown "could not ask: ssh to $CUBOX_IP failed while checking $ff's loader path" ;;
+            0|1) if   grep -q 'not found' <<<"$ldd_out"; then
+                     bad "$ff resolves a library from outside the default loader path"
+                 elif grep -qE '=>|statically linked|linux-vdso' <<<"$ldd_out"; then
+                     info "ldd: every shared library resolves, with no RPATH"
+                 else
+                     unknown "ldd on $ff printed no library list (rc=$lrc) -- so it could not be graded"
+                 fi ;;
             *)   unknown "ldd on $ff could not be graded (rc=$lrc)" ;;
             esac
             local dec

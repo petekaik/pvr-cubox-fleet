@@ -416,3 +416,38 @@ coverage and support runway, and on nothing else.
   directions are now driven by `scripts/test-verify-transcode.sh`, on the span extracted from
   `05` rather than retyped, with a `--mutate` row that restores the original bug and goes red.
   `docs/08` item 40 drew a conclusion from this suffix and is corrected there.
+
+### What the branch review found (2026-10-09, one fresh reviewer over `main...HEAD`)
+
+Six findings; four confirmed, and three of them defects in this branch's own additions:
+
+- **The guard on `05`'s new loader check was vacuous — the check it guarded could be deleted
+  green.** The FFmpeg block's branch test asked whether each token appeared *anywhere* in a
+  60-line window, and the token it used for the ldd gate (`could not ask`) also appears in the
+  encoder arm above it, so deleting the gate's `255)` arm left the suite **28/28 green** with
+  the branch gone. That is item 56 exactly, in the place whose whole job is catching the
+  item-46/62 collapse. The gate is now asserted by **shape**, on its own extracted span and
+  anchored to each arm, with `--mutate` rows for both directions (the delete, and `unknown`→
+  `info`, which is the lenient one).
+- **The loader check itself collapsed two answers into one, one level down.** `ldd $ff
+  2>/dev/null | grep -q 'not found'` returns **grep's** status, so "ldd answered and nothing is
+  unresolved" and "ldd never produced an answer" both arrived as `rc=1` — a false PASS in the
+  direction that reads as green. It now captures the output, keeps stderr, and shape-tests it
+  (a real run prints a `=>` table); anything else is `unknown`. The reviewer graded this
+  PLAUSIBLE rather than confirmed, because the failing input could not be constructed without a
+  box — reachability is what made it plausible, and reachability is not a guarantee.
+- **`09`'s `frames()` fix shipped with no gate at all.** The commit message said it was verified
+  "by extracting the real function and driving it", and nothing committed did so; no suite named
+  `09`. `scripts/test-vpu-bench.sh` is that gate: it extracts `frames()`, drives it on five
+  logs including the killed-stream shape that broke the matrix block, and asserts the **reverted**
+  guard prints nothing and kills `$(( ))` — the mutant half, without which "green" proves nothing
+  (item 44). It is the eighth entry in CLAUDE.md's pre-publish ritual, and that ritual now also
+  names `--mutate` on `test-verify-transcode.sh`: running the flagless form ships the half of the
+  harness that can only ever show it passing.
+- **Two live docs asserted a fallback that this branch deleted.** `provision-rootfs.sh`'s purge
+  comment described `worker.sh` as resolving FFmpeg "with a one-release fallback [that] names the
+  old `-v4l2` prefix"; `worker.sh` itself says the opposite, and task 8 deleted it. And
+  `worker.sh`'s pipeline header cited **`docs/04` Test 5**, a file `6024e81` deleted — the last
+  dead citation left by that deletion, repointed to `docs/08` item 41 (which carries the same
+  variant-A figures, and which the same line already cited). `docs/09`'s own `docs/04` reference
+  stands: that file is the as-run transcript and its paths are deliberately not rewritten.

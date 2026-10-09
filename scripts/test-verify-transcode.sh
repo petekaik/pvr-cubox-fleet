@@ -212,6 +212,19 @@ mutate() {
     mrun vpu-suffix-never  '[FAIL] journal-only' \
         's|^            from_journal=1$|            from_journal=""|' '-'
 
+    # --- the ldd gate's arms (2026-10-09 branch review) ----------------------
+    # The reviewer's exact finding: this gate's guard was the token `could not
+    # ask`, which the encoder arm above also carries, so the 255 arm could be
+    # DELETED with the suite 23/23 green. Both directions now go red against the
+    # anchored guard -- the delete, and the one that matters more.
+    mrun ldd-255-gone      '[FAIL] 05 ldd gate' \
+        '/255) unknown "could not ask/d' '-'
+    # The LENIENT direction: `unknown` becoming `info`, i.e. "could not ask" read
+    # as "everything resolves, with no RPATH". Item 28's always-true gate, in the
+    # direction that reports success rather than an alarm.
+    mrun ldd-255-lenient   '[FAIL] 05 ldd gate' \
+        's|255) unknown "could not ask|255) info "could not ask|' '-'
+
     echo ""
     echo "Summary: $mp passed, $mf failed"
     exit $(( mf > 0 ? 1 : 0 ))
@@ -440,7 +453,13 @@ else
         "does not check /usr/bin/ffmpeg -- it still names the retired prefix"
     FAILS=$((FAILS+1))
 fi
-for want in "could not ask" "does not RUN" "h264_v4l2m2m"; do
+# Whole-block properties, each anchored on text that appears in ONE branch and
+# nowhere else in the file -- so its absence really does mean that branch is
+# gone. The third row used to read `could not ask` on its own, and that token
+# appears in the encoder arm AND in the ldd gate below: it could not tell them
+# apart, which is the defect the ldd section below records and repairs. Naming
+# the encoder arm's own wording removes the ambiguity without losing the row.
+for want in 'does not RUN' 'h264_v4l2m2m' 'could not ask: ssh to $CUBOX_IP failed (rc=255)'; do
     CASES=$((CASES+1))
     if [ -z "$VB" ]; then
         printf '[FAIL] %-26s %s\n' "05 ffmpeg branch" \
@@ -454,6 +473,44 @@ for want in "could not ask" "does not RUN" "h264_v4l2m2m"; do
         FAILS=$((FAILS+1))
     fi
 done
+
+# --- the ldd gate is THREE-VALUED, and asserted by SHAPE ---------------------
+# Item 58: a `grep -qF "could not ask"` over the whole 60-line window cannot
+# tell one branch from another, and the encoder arm above carries the same
+# words -- so DELETING this gate's 255 arm left the suite green while the branch
+# the arm exists for was gone. Item 56's shape exactly, and the 2026-10-09
+# branch review found it here: the check whose whole job is catching the
+# item-46/62 collapse had itself collapsed into a token that appears twice.
+#
+# So the gate is EXTRACTED as its own span and each arm is asserted on its own
+# terms, anchored to the ARM rather than to the file. A guard that re-runs the
+# code it checks agrees with any bug in that code (item 84); this one reads the
+# live arms. `local ldd_out lrc=0` ... `esac` is the span, and the terminator is
+# a marker rather than a line count (item 57).
+LDD="$(awk '/^ *local ldd_out lrc=0$/,/^ *esac$/' "$VERIFY")"
+CASES=$((CASES+1))
+if [ -n "$LDD" ]; then
+    printf '[ ok ] %-26s %s\n' "05 ldd gate" \
+        "extracted, $(printf '%s\n' "$LDD" | wc -l | tr -d ' ') lines"
+else
+    printf '[FAIL] %-26s %s\n' "05 ldd gate" \
+        "not found -- the three-valued loader check is gone from $VERIFY"
+    FAILS=$((FAILS+1))
+fi
+# <literal that must appear in the span> <what its absence means>
+ldd_need() {
+    CASES=$((CASES+1))
+    if printf '%s\n' "$LDD" | grep -qF -- "$1"; then
+        printf '[ ok ] %-26s %s\n' "05 ldd gate" "$2"
+    else
+        printf '[FAIL] %-26s %s\n' "05 ldd gate" "$2"
+        FAILS=$((FAILS+1))
+    fi
+}
+ldd_need '255) unknown "could not ask'                  'the 255 arm exists and resolves to unknown'
+ldd_need 'bad "$ff resolves a library'                  'the not-found arm resolves to bad'
+ldd_need 'info "ldd: every shared library'              'the clean arm resolves to info'
+ldd_need 'unknown "ldd on $ff printed no library list'  'an ungradable ldd resolves to unknown'
 
 # --- the control -------------------------------------------------------------
 # Wrong on purpose -- and now THROUGH run_case, which is the only thing that makes it

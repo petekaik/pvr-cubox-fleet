@@ -6,7 +6,7 @@
 # depends on, before any of it is built:
 #
 #   1. Does the intended pipeline -- deinterlace + VPU H.264 encode -- complete
-#      on REAL 1080i library content, and at what rate?  docs/04 Test 5 measured
+#      on REAL 1080i library content, and at what rate?  docs/08 item 41 measured
 #      a 30 s window at 0.30x realtime, but that was reproducing Jellyfin's
 #      command. No document in this repo records a successful BATCH run.
 #
@@ -147,7 +147,7 @@ probe_one() {
 
 # ---------------------------------------------------------------------------
 # Arm 1 -- software decode + yadif + VPU encode.
-# The shape docs/04 Test 5 measured at 0.30x (variant A). The known-good
+# The shape docs/08 item 41 measured at 0.30x (variant A). The known-good
 # baseline; this re-measures it from t=0 rather than from a seek offset.
 # ---------------------------------------------------------------------------
 INPUT_OPTS="" FILTER_OPTS="-vf yadif=0:-1:0"

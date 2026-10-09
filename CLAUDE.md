@@ -294,7 +294,10 @@ pvr-cubox-fleet/
     │                                  #   script rather than retyped (items 58/84)
     ├── test-verify-transcode.sh
     ├── test-transcode-verify.sh
-    └── test-transcode-verify.py
+    ├── test-transcode-verify.py
+    ├── test-vpu-bench.sh              # 09's frames(): extracted + driven, with the
+    │                                  #   reverted guard shown to crash $(( ))
+    └── test-secretscan-allow.sh
 ```
 
 **The monitoring platform is NOT in this repo.** As of 2026-10-06 it lives at
@@ -414,20 +417,29 @@ depend on the monitor repo** (item 90).
 # Validate shell script syntax
 for f in scripts/*.sh; do bash -n "$f" || echo "FAIL: $f"; done
 
-# Offline suites. None touches the fleet. Run ALL SEVEN before publishing anything.
+# Offline suites. None touches the fleet. Run ALL EIGHT before publishing anything.
 # This list named four until 2026-10-06, and the two it omitted were the gates on the
 # verification tooling itself -- a pre-publish ritual that skips the mutation proof of
-# a gate is items 45/56's shape.
+# a gate is items 45/56's shape. (It named seven until 2026-10-09, when 09's frames()
+# fix turned out to have shipped with no gate at all; the eighth is that gate.)
 ./scripts/test-worker.sh           # worker.sh: config, state, skiplist, --limit
 ./scripts/test-state-build.sh      # 03, against a stubbed NAS
 ./scripts/test-fleet-rollout.sh    # 16, against a stubbed NAS + two boxes
 ./scripts/test-flash-postmortem.sh # 04's failure classifier (no card, no flasher)
-./scripts/test-verify-transcode.sh # 05's transcode decision block -- the fleet's gate
+./scripts/test-verify-transcode.sh --mutate
+                                   # 05's transcode decision block -- the fleet's gate.
+                                   #   --mutate is named here on purpose: the default
+                                   #   run exercises the cases, and only the mutation
+                                   #   half shows the harness CAN fail (item 44). A
+                                   #   ritual that runs the flagless form ships a gate
+                                   #   whose bad answer nobody has seen.
 ./scripts/test-transcode-verify.sh # 11's conservation identity (also .py)
+./scripts/test-vpu-bench.sh        # 09's frames() -- the empty-output crash it must
+                                   #   never re-ship (item 56); mutant half included
 ./scripts/test-secretscan-allow.sh # the .secretscan-allow entries; skips if the
                                    #   scanner is not installed (SECRETSCAN= to point)
-# test-shared-apply.sh is the eighth and is CuBox-only: scp it to a box and run it
-# there. The monitor's suite went with the monitor: <MONITOR_REPO>/test.sh
+# test-shared-apply.sh is CuBox-only: scp it to a box and run it there. The monitor's
+# suite went with the monitor: <MONITOR_REPO>/test.sh
 
 # Fleet rollout (T2). --status and --diff read only; --diff is the gate that
 # --activate runs first, and it is the only check that spans BOTH boxes' state.
