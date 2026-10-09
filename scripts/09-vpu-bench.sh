@@ -102,8 +102,17 @@ done
 mkdir -p "$LOGDIR" || exit 2
 
 # ffmpeg reports progress with \r, so normalise before matching.
-frames() { tr '\r' '\n' < "$1" 2>/dev/null \
-    | sed -n 's/^frame=[ ]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -1; }
+#
+# Prints 0, never nothing, when the log carries no frame count. A stream killed by
+# $CAP has none, and on this library that is the EXPECTED result rather than a
+# failed run: the VPU-decode rows hang by design (docs/08 item 49), and the prose
+# below says so. par() sums these inside $(( )), where an empty value is not "no
+# frames" but a syntax error that kills the whole suite -- measured on cubox-1,
+# 2026-10-09, where the matrix block died at its first killed stream and the split
+# and deint blocks below it never ran at all. one() prints the same value, so the
+# zero-frames case now reads as `frames=0` instead of a blank column.
+frames() { local n; n=$(tr '\r' '\n' < "$1" 2>/dev/null \
+    | sed -n 's/^frame=[ ]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -1); echo "${n:-0}"; }
 # bash's TIMEFORMAT writes "<user> <sys>" as the last line of the stream.
 cpusec() { tr '\r' '\n' < "$1" 2>/dev/null \
     | sed -n 's/^\([0-9][0-9]*\.[0-9]*\) \([0-9][0-9]*\.[0-9]*\)$/\1 \2/p' | tail -1; }
@@ -253,7 +262,7 @@ if [ "$RUN_DEINT" = 1 ]; then
         echo "   C vs A should be NIL. Jellyfin's scale filter is a no-op at 1920x1080;"
         echo "   do not read it as a resize (see item 41, which corrects item 39)."
         echo "   E and F are EXPECTED to hang with zero frames -- the coda decode"
-        echo "   hang, docs/08-forensic-lessons.md item 49. rc=137 with an empty fps column IS the"
+        echo "   hang, docs/08-forensic-lessons.md item 49. rc=137 with frames=0 IS the"
         echo "   result, not a failed run, and it means VPU decode is unavailable"
         echo "   for this content."
         echo "   G is the one that decides the fleet's role: video copied, audio only."
