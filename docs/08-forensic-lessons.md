@@ -7692,3 +7692,56 @@ update Jellyfin, change VPU modules).
     it worth excluding rather than relying on the rebuild: **a `--delete` is scoped by what exists
     on the source side, so moving a file out of a tree silently widens the blast radius of every
     exclusion list that named it.**
+
+97. **A message that says "I have not been told X yet" is not a message that says "X is wrong" --
+    and the fleet's "bit-corruption" was the first read as the second.** `Dinofarmi-(S)_-_Pieni-
+    villikko.-Dinof.ts` (595.25 s, sat at 2/3 strikes) carried `non-existing SPS 0 referenced in
+    buffering period`, `non-existing PPS 0`, `decode_slice_header error` and `no frame!` in its
+    attempt log. Read cold, that is the signature of a damaged H.264 payload, and it was read that
+    way. It is not damage. The decoder is reporting that it has not yet been handed a parameter
+    set: the file's first one arrives about 0.9 s in, which is what a recording that BEGINS MID-GOP
+    looks like, and decoding recovers at the first IDR. The artifact is confined to the head -- in
+    the attempt log all 23 occurrences sit at lines 1-138, before ffmpeg has even finished probing
+    the input, and every one of the 558 s of decode that followed is clean.
+
+    Four measurements, each with the control that makes its silence mean something:
+
+      - UNIVERSE. A full software decode of the failing file AND three that are published and
+        served -- `Egyptin-kadonneet-aarteet` (820 s), `Frendit` (809 s), `Futurama_-_Alkuperäisen-
+        Star-Tr` (1801 s) -- gives head-failure counts of 23 / 29 / 9 / 20 and `corrupt decoded
+        frame` = 0 in all four. A published, playing file carries MORE head failures than the
+        failing one. The artifact is universal; only its wording varies (`non-existing SPS` vs a
+        bare `decode_slice_header error`), and that varies with where in the GOP the recording
+        happened to begin.
+      - TRANSPORT. A whole-file demux at `-err_detect crccheck+bitstream+buffer` reports
+        `Continuity check failed` ZERO times over 349 MB. The control is the point: overwrite 40 TS
+        packets with copies of 40 others -- identical 188-byte alignment, so the continuity counter
+        is the ONLY defect introduced -- and the identical command reports 9. The instrument can
+        say no, so its silence here is evidence.
+      - PATH. md5 of the file read locally on Storage-NAS and read over NFS from cubox-1 are equal,
+        twice each (`1cb5935b287240f0b4da3b6fed666fb9`). This file's bytes reach the CuBox intact
+        and reproducibly, so the NFS share is not the corruption channel.
+      - DECODER. The attempt log itself -- the box's own `jellyfin-ffmpeg` 7.1.4, 558 s of decode --
+        carries 0 `corrupt decoded frame`. That metric DOES fire when there is damage: the
+        2026-09-25 deadlocking files carried 213-259 of them. The zero is a measurement, not a
+        blind instrument.
+
+    What actually killed the job was item 52's drain deadlock, not its input: the log's last line is
+    `frame=13953 ... time=00:09:18.80` of a 595.25 s source, with no error, no `Conversion failed`
+    and no drain message -- the stall watchdog ended it. `CAPTURE_BUFFERS` was 128 on cubox-1 and 64
+    on cubox-2, and the deadlock landed on the same frame at both. That is item 70's result a third
+    time: the pool bounds the frequency of the condition, not the condition.
+
+    The two remaining candidates answer structurally, and both are the SAME shape -- they would
+    have to drop TS packets, which is exactly what the continuity control above can see. Both DVB
+    frontends are ONE device, a Hauppauge WinTV-dualHD (`2040:8265`, em28xx, one Si2168 per
+    frontend), on the USB2 root hub at 480 Mbps; `dmesg` since boot shows registration and a
+    firmware load and nothing else -- no reset, no disconnect, no over-current, no frontend error;
+    and two services out of a DVB-T2 mux is ~10 Mbit/s against 480.
+
+    **The lesson is the control, not the file.** Every one of these four questions had its answer
+    already sitting in the fleet, and three of them were settled by asking whether a KNOWN-GOOD
+    artifact produces the same message. A population is what turns "this looks damaged" into "this
+    looks like everything else" -- and a diagnostic that reports a number without one is reporting
+    a hypothesis. Item 13 asked this exact question on 2026-09-25 and could not answer it: its
+    header says so, in the sentence that names the comparison it exists to make.
