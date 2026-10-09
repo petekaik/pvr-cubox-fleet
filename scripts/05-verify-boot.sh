@@ -1246,19 +1246,23 @@ verify_one() {
     # Two questions, asked separately -- docs/08-forensic-lessons.md item 33. "Does the binary
     # run" and "was the encoder compiled in" have different answers and
     # completely different fixes, and collapsing them is what once turned a
-    # correct build into "h264_v4l2m2m encoder is MISSING". The binary is
-    # built --enable-shared into a directory nothing puts on the loader
-    # path, so without its RPATH it exits 127 having printed nothing on
-    # stdout -- and a `| grep -q` then reports a missing encoder. stderr is
-    # merged rather than discarded because it is the only channel carrying
-    # the explanation ("libavdevice.so.61: cannot open shared object file"),
-    # and rc=255 is separated out because that is ssh failing, not ffmpeg
-    # answering -- item 32's rule that "no" and "could not ask" must not
-    # share a branch.
-    local ff=/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg
+    # correct build into "h264_v4l2m2m encoder is MISSING". stderr is merged
+    # rather than discarded because it is the only channel carrying the
+    # explanation, and rc=255 is separated out because that is ssh failing,
+    # not ffmpeg answering -- item 32's rule that "no" and "could not ask"
+    # must not share a branch.
+    #
+    # THIS BLOCK NO LONGER EXPLAINS A FAILURE BY RPATH (docs/12 task 4). Until
+    # 2026-10-09 the binary lived under a private prefix that nothing put on the
+    # loader path, so it exited 127 without an RPATH -- and the branches here
+    # doubled as a defence of that RPATH. The fleet's build now installs at the
+    # packaging location (docs/11), which the loader searches by default, so
+    # there is no RPATH to name and none to go looking for. Advice pointing at
+    # one sends the reader after a mechanism this image does not use.
+    local ff=/usr/bin/ffmpeg
     remote_check "$CUBOX_IP" "test -x $ff"
     case $? in
-    0)  ok "custom VPU FFmpeg present at $ff"
+    0)  ok "VPU FFmpeg present at $ff"
         local enc rc
         enc="$(remote "$CUBOX_IP" "$ff -hide_banner -encoders 2>&1")"
         rc=$?
@@ -1267,10 +1271,13 @@ verify_one() {
         elif [[ $rc -ne 0 ]]; then
             bad "$ff does not RUN (rc=$rc) -- a load-path or link failure, NOT a missing encoder"
             info "$(head -2 <<<"$enc")"
-            info "the build passes -Wl,-rpath; check with:"
-            info "  readelf -d $ff | grep -i rpath"
-            info "an /etc/ld.so.conf.d entry cannot fix this here -- /etc is a"
-            info "tmpfs seeded from an archive built before FFmpeg installs"
+            # No RPATH in this build (docs/12 task 3), so this reports the cause
+            # instead of naming a tool the reader must go and run: /usr/lib/
+            # arm-linux-gnueabihf is on the loader's default path, and anything
+            # unresolved here is a genuinely missing library rather than a
+            # directory nobody added to the search path. Items 46/62.
+            info "unresolved libraries:"
+            info "$(remote "$CUBOX_IP" "ldd $ff 2>/dev/null | grep 'not found' || echo '(none -- so the failure is not a missing library)'")"
         else
             # It runs, so the two greps below are now meaningful questions.
             if grep -q h264_v4l2m2m <<<"$enc"; then
@@ -1278,6 +1285,22 @@ verify_one() {
             else
                 bad "h264_v4l2m2m NOT compiled in -- FFmpeg lacks --enable-v4l2-m2m"
             fi
+            # The packaging location buys a check the old install could not have:
+            # with no RPATH, "everything resolves" is a direct assertion rather
+            # than an inference from "the binary started". That is item 33's trap
+            # with the check that would have caught it.
+            #
+            # Three-valued like everything else in this block (item 32): a
+            # dropped ssh must not read as "nothing is unresolved", which is the
+            # false PASS this whole file exists to avoid.
+            local lrc=0
+            remote "$CUBOX_IP" "ldd $ff 2>/dev/null | grep -q 'not found'" || lrc=$?
+            case $lrc in
+            0)   bad "$ff resolves a library from outside the default loader path" ;;
+            1)   info "ldd: every shared library resolves, with no RPATH" ;;
+            255) unknown "could not ask: ssh to $CUBOX_IP failed while checking $ff's loader path" ;;
+            *)   unknown "ldd on $ff could not be graded (rc=$lrc)" ;;
+            esac
             local dec
             dec="$(remote "$CUBOX_IP" "$ff -hide_banner -decoders 2>&1")"
             if grep -q h264_v4l2m2m <<<"$dec"; then
@@ -1288,7 +1311,7 @@ verify_one() {
         fi
     ;;
     1)  bad "$ff missing" ;;
-    *)  unknown "the custom VPU FFmpeg could not be checked" ;;
+    *)  unknown "the VPU FFmpeg could not be checked" ;;
     esac
 
     # THE :8096 STARTUP PROBE LIVED HERE. Removed 2026-09-25 with the server.

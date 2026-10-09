@@ -410,6 +410,37 @@ run_case "stopto-unreadable"       3 0 3 1 "stop timeout is bounded could not be
 # verdict -- nothing was answered, so nothing is claimed.
 run_case "truncated-after-PRESENT" 0 0 3 4 "parses could not be read" "PRESENT=1"
 
+# --- the FFmpeg block names the path the image actually ships (docs/12 task 4) ---
+# EXTRACTED, not retyped (item 84). The private prefix is gone (docs/11) and the
+# fleet's own build installs at the packaging location, so a check that still
+# named the old path would pass on no box at all -- and one that lost a branch
+# would hand three different failures the same remedy (items 46/62). Neither
+# direction is visible from the transcode block below, which is why this needed
+# its own assertions rather than another run_case.
+VB="$(awk '/local ff=\/usr\/bin\/ffmpeg/,0' "$VERIFY" | head -60)"
+CASES=$((CASES+1))
+if [ -n "$VB" ]; then
+    printf '[ ok ] %-26s %s\n' "05 ffmpeg path" "checks /usr/bin/ffmpeg"
+else
+    printf '[FAIL] %-26s %s\n' "05 ffmpeg path" \
+        "does not check /usr/bin/ffmpeg -- it still names the retired prefix"
+    FAILS=$((FAILS+1))
+fi
+for want in "could not ask" "does not RUN" "h264_v4l2m2m"; do
+    CASES=$((CASES+1))
+    if [ -z "$VB" ]; then
+        printf '[FAIL] %-26s %s\n' "05 ffmpeg branch" \
+            "not checked -- the block was not extracted at all"
+        FAILS=$((FAILS+1))
+    elif printf '%s\n' "$VB" | grep -qF -- "$want"; then
+        printf '[ ok ] %-26s %s\n' "05 ffmpeg branch" "$want"
+    else
+        printf '[FAIL] %-26s %s\n' "05 ffmpeg branch" \
+            "lost the '$want' branch -- two failures now share one remedy"
+        FAILS=$((FAILS+1))
+    fi
+done
+
 # --- the control -------------------------------------------------------------
 # Wrong on purpose -- and now THROUGH run_case, which is the only thing that makes it
 # a control.
@@ -451,7 +482,11 @@ bash -n "$T/run.sh" || { echo "the assembled harness does not parse" >&2; exit 2
 # harness and resolved by a process that never set it -- which reads as an empty
 # line count in the summary rather than as an error. (The quoted heredoc is right
 # for every other line there, because they must reach the block unexpanded.)
-BLINES="$BLINES" bash "$T/run.sh" || STATUS=1
+# VERIFY travels the same way as BLINES, and for the same reason: the assembled
+# harness is a separate bash process, and post.sh's own FFmpeg block re-reads the
+# subject to assert the path it names (item 84). Without this it would extract
+# from an empty filename and report four failures against a correct file.
+BLINES="$BLINES" VERIFY="$VERIFY" bash "$T/run.sh" || STATUS=1
 
 # ---------------------------------------------------------------------------
 # remote_check -- the three-valued predicate, and the retry around it
