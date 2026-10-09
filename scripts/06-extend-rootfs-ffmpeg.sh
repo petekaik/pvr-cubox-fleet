@@ -1,17 +1,19 @@
 #!/bin/bash
-# 06-build-jellyfin.sh
+# 06-extend-rootfs-ffmpeg.sh
 # Add a VPU-enabled FFmpeg to the shared rootfs volume, then repackage the
 # deployment tarball.
 #
-# The FILENAME is historical and is kept deliberately -- it is cited by name in
-# CLAUDE.md, README.md and several docs. What it builds changed on 2026-09-25:
-# the bare-metal Jellyfin server was dropped from the fleet, and the VPU FFmpeg
-# that the transcode worker drives is now the only thing this step adds.
+# RENAMED from 06-build-jellyfin.sh on 2026-10-09 -- that name dated from when
+# this step also installed the bare-metal Jellyfin server, and it outlived the
+# server by two weeks after the fleet dropped it (2026-09-25). The step never
+# built a rootfs of its own either: it EXTENDS the volume 01 produced. The `06`
+# number is unchanged because it, not the descriptive half, is the handle the
+# docs and the forensic items cite.
 #
-# Usage: ./scripts/06-build-jellyfin.sh [--status]
+# Usage: ./scripts/06-extend-rootfs-ffmpeg.sh [--status]
 #   --ffmpeg-only is still accepted and is now the DEFAULT; it changes nothing.
 #
-#   BUILD_DIR=~/cubpxe-build ./scripts/06-build-jellyfin.sh
+#   BUILD_DIR=~/cubpxe-build ./scripts/06-extend-rootfs-ffmpeg.sh
 #
 # This EXTENDS the rootfs produced by 01-build-rootfs.sh, in place, inside the
 # Docker volume "cubox-rootfs". It does not touch Backup-NAS and it does not
@@ -382,7 +384,7 @@ place with no backup once that second line runs.
 Then reboot cubox-1.
 
 Check the volume at any time with:
-  ./scripts/06-build-jellyfin.sh --status
+  ./scripts/06-extend-rootfs-ffmpeg.sh --status
 
 Verify after reboot with:
   ./scripts/05-verify-boot.sh cubox-1

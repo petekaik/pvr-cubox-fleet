@@ -11,7 +11,7 @@
 # A bind-mounted macOS directory is nodev, and debootstrap refuses to install
 # into one ("Cannot install into target ... mounted with noexec or nodev"). A
 # Docker volume lives on the VM's own filesystem, which supports mknod. Only the
-# finished tarball crosses into the mounted volume, and 06-build-jellyfin.sh
+# finished tarball crosses into the mounted volume, and 06-extend-rootfs-ffmpeg.sh
 # extends the same volume rather than re-unpacking it.
 #
 # The rootfs is deliberately generic: NO hostname, NO static IP, NO Jellyfin.
@@ -22,7 +22,7 @@
 # hook mounts tmpfs over the handful of paths that must be writable, and nothing
 # is layered over /. So nothing installed here can be changed at runtime.
 # Anything the CuBox needs at runtime must be baked in at this step -- or by
-# 06-build-jellyfin.sh, which extends this same tree.
+# 06-extend-rootfs-ffmpeg.sh, which extends this same tree.
 
 set -euo pipefail
 
@@ -112,7 +112,7 @@ mkdir -p "$BUILD_DIR"
 
 if (( FRESH )); then
     echo "==> --fresh: discarding the existing rootfs volume '$ROOTFS_VOLUME'"
-    echo "    Any Jellyfin/FFmpeg work from 06-build-jellyfin.sh is lost."
+    echo "    Any Jellyfin/FFmpeg work from 06-extend-rootfs-ffmpeg.sh is lost."
     docker volume rm "$ROOTFS_VOLUME" >/dev/null 2>&1 || true
 fi
 docker volume create "$ROOTFS_VOLUME" >/dev/null

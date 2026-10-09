@@ -260,7 +260,7 @@ pvr-cubox-fleet/
     ├── 03-build-state.sh              # Build per-device state export (cubox-1|cubox-2 IP)
     ├── 04-flash-cubox.sh              # Flash MicroSD with uBoot + boot.scr (cubox-1|cubox-2)
     ├── 05-verify-boot.sh              # Verify a CuBox booted correctly (non-zero on failure)
-    ├── 06-build-jellyfin.sh           # Extend rootfs with the VPU FFmpeg (emulated; fallback)
+    ├── 06-extend-rootfs-ffmpeg.sh     # Extend rootfs with the VPU FFmpeg (emulated; fallback)
     ├── 07-build-native.sh             # Build the rootfs NATIVELY on a CuBox (preferred)
     ├── 08-publish-rootfs.sh           # Publish the native build to Backup-NAS
     ├── 09-vpu-bench.sh                # DIAGNOSTIC, runs ON a CuBox: VPU throughput + concurrency
@@ -495,8 +495,8 @@ ssh cubox-1 'chmod +x /build/09-vpu-bench.sh && /build/09-vpu-bench.sh'
 
 # LATER, only after the VPU is confirmed working — hours under emulation.
 # Extends the same volume in place, then repackages the tarball.
-./scripts/06-build-jellyfin.sh
-./scripts/06-build-jellyfin.sh --status   # show what the volume holds
+./scripts/06-extend-rootfs-ffmpeg.sh
+./scripts/06-extend-rootfs-ffmpeg.sh --status   # show what the volume holds
 ./scripts/02-prepare-pxe.sh --deploy
 ./scripts/02-prepare-pxe.sh               # boot files; see the note above
 ```
@@ -568,13 +568,14 @@ When extending this plan:
 2. **Rebuilding shared rootfs**:
    - Minimal rebuild: `./scripts/01-build-rootfs.sh` on the Mac. It wipes the
      `cubox-rootfs` volume and rebuilds from debootstrap, so this also discards
-     the VPU FFmpeg layer added by `06-build-jellyfin.sh`; re-run `06`
+     the VPU FFmpeg layer added by `06-extend-rootfs-ffmpeg.sh`; re-run `06`
      afterwards. (`06` no longer installs a Jellyfin server — since 2026-09-25
      its step 1 REMOVES the retired one from a stale volume instead, so a volume
      that predates the retirement is cleaned rather than refused after the
      emulated FFmpeg build has been spent, item 71 — but it still builds FFmpeg,
-     and the filename is kept because every doc and script in the repo cites it.)
-   - With FFmpeg: `./scripts/06-build-jellyfin.sh` extends the same volume in
+     and it kept its `06` number when it dropped the misleading `-jellyfin` tail
+     on 2026-10-09, because the number is what the docs and forensic items cite.)
+   - With FFmpeg: `./scripts/06-extend-rootfs-ffmpeg.sh` extends the same volume in
      place and repackages the tarball. `--ffmpeg-only` is now the only real mode.
    - `./scripts/02-prepare-pxe.sh --deploy` uploads the tarball and swaps it in
      (atomic swap: `nfsroot.new` → `nfsroot`; never overwrite a live rootfs).
@@ -625,7 +626,7 @@ When extending this plan:
 
 4. **Updating the image (the VPU FFmpeg, or anything else baked in)**:
    - Edit the shared rootfs only (no per-device changes needed)
-   - `./scripts/06-build-jellyfin.sh` re-runs the chroot build; `--ffmpeg-only`
+   - `./scripts/06-extend-rootfs-ffmpeg.sh` re-runs the chroot build; `--ffmpeg-only`
      is now the only meaningful mode. Its step 1 no longer installs Jellyfin —
      it removes the retired server from a stale volume (item 71)
    - Then `02-prepare-pxe.sh --deploy` (rootfs) **and** `02-prepare-pxe.sh`

@@ -608,6 +608,14 @@ and put them where the build is, not in both.
 
 - [x] **Step 5: Keep `06` — it is the emulated FFmpeg step, and it keeps its name**
 
+> **Superseded 2026-10-09:** the file was renamed to
+> **`scripts/06-extend-rootfs-ffmpeg.sh`**. The *number* was the citation handle
+> all along, so every `06` reference below and in `docs/08` still resolves; only
+> the misleading `-jellyfin` tail moved. Recorded in
+> `docs/11-os-ffmpeg-upgrade.md` §"The naming strip". The rest of this step —
+> keep the step, repoint it at mainline FFmpeg, make the name-scan total — stands
+> as written.
+
 `scripts/06-build-jellyfin.sh` was going to be deleted because it had nothing left to do.
 It has something to do again: step 2 is the FFmpeg build, and this task repoints it.
 **Keep the filename.** `CLAUDE.md` already sanctions this — every doc and script in the

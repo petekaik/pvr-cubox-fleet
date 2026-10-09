@@ -759,7 +759,7 @@ in_target() { chroot "$TARGET" /bin/sh -c "$1"; }
 
 # NEGATIVE since 2026-09-25: the Jellyfin server was retired, so a tree that
 # still carries any of it was built from a stale source and must not be
-# published. This is the same assertion 06-build-jellyfin.sh makes for the
+# published. This is the same assertion 06-extend-rootfs-ffmpeg.sh makes for the
 # emulated path, in the same direction -- both build paths refuse to ship a
 # server the fleet does not want, rather than one of them silently reinstating
 # it.

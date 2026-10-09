@@ -4,7 +4,7 @@
 # libraries in /usr/lib/arm-linux-gnueabihf.
 #
 # Runs INSIDE the rootfs chroot (via qemu-arm-static in Docker on the Mac).
-# Invoked by scripts/06-build-jellyfin.sh, and natively by
+# Invoked by scripts/06-extend-rootfs-ffmpeg.sh, and natively by
 # configs/rootfs/native-build-worker.sh.
 #
 # Why a custom build at all: to get the option set the fleet wants at the location

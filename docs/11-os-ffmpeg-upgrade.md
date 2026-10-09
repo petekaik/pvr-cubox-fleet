@@ -155,8 +155,27 @@ There are **two** Jellyfins, and only one is obsolete:
 Note that **FFmpeg is now built, so the build scripts are not part of the strip.**
 An earlier draft of this document deleted `scripts/06-build-jellyfin.sh` and
 `configs/rootfs/build-ffmpeg.sh` on the grounds that nothing was left to build;
-both keep their jobs. `06` keeps its filename too, because every doc and script
-cites it by number and `CLAUDE.md` already sanctions that.
+both keep their jobs.
+
+**One correction, made 2026-10-09 after the strip had shipped.** This section
+first said `06` keeps its filename too. It does not — it is now
+`scripts/06-extend-rootfs-ffmpeg.sh`. The argument for keeping the name was that
+every doc and script cites it; but what they cite is the **number** (`01` + `06`,
+"`06`'s step 1", item 71's row), and the number is unchanged. The tail was the
+part that was wrong: `-jellyfin` named a server the script has not installed
+since 2026-09-25, and item 71 turned its step 1 into the thing that *removes*
+that server — a name saying the opposite of what the code does is not a citation
+handle, it is a trap. Renaming the tail costs nothing precisely because the
+number is what carries: `docs/08`'s items, `docs/09` and `docs/12`'s plan text
+keep the old name exactly as written, and every `06` reference in them still
+resolves.
+
+`-extend-rootfs-` rather than `-build-`, because `01-build-rootfs.sh` already
+owns "build a rootfs" and this step cannot run without `01`'s volume.
+
+The rename is repo-only: nothing invokes `06` (every citation is a comment, a
+usage string or a doc), and it is Mac-side operator tooling — not T1, T2 or T3
+content — so no rebuild, no generation and no reboot follow from it.
 
 ### Deleted (dead artifacts)
 
@@ -186,12 +205,18 @@ deletion is complete only once its citing text stands on its own.
   diagnostics (`09`–`17`) that default the path.
 - Tarball name `cubox-rootfs-bookworm-armhf.tar.gz` → `…-trixie-armhf…`
   (**5 scripts**: `01`, `02`, `06`, `08`, `verify-built-rootfs.sh`).
+- `scripts/06-build-jellyfin.sh` → **`scripts/06-extend-rootfs-ffmpeg.sh`**
+  (2026-10-09). The number is unchanged; only the misleading tail moved.
 
 ### Not renamed — deliberately
 
 - **`docs/08` and `docs/09`.** Transcripts of commands actually run; a rewritten
   path makes them false, the same rule that exempts them from the site-value
-  sweep. They get a one-line forward-note instead.
+  sweep. Each gets a one-line forward-note in its existing "paths are
+  as-of-their-writing" banner.
+- **`docs/12`'s plan text**, on the same grounds — it is the record of what the
+  plan said, and Task 5's "keep `06` and its filename" is what it said. The
+  reversal is recorded here, plus a `Superseded` note on that step.
 
 ## Build paths
 

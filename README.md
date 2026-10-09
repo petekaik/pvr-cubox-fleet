@@ -127,7 +127,7 @@ to both.
 | `03-build-state.sh` | Create or refresh one device's T3 state export |
 | `04-flash-cubox.sh` | Write a boot card (SPL, u-Boot, templated `boot.scr`) |
 | `05-verify-boot.sh` | The three-valued health gate, per box |
-| `06-build-jellyfin.sh` | Mac/emulated build — the fallback when no CuBox is up |
+| `06-extend-rootfs-ffmpeg.sh` | Mac/emulated build — the fallback when no CuBox is up |
 | `07-build-native.sh` | Build the rootfs natively on a CuBox |
 | `08-publish-rootfs.sh` | Publish a built rootfs to the NAS and re-seed TFTP |
 | `09-vpu-bench.sh` | **Diagnostic.** VPU throughput and concurrency, on a box |
@@ -137,9 +137,11 @@ to both.
 | `16-fleet-rollout.sh` | Operator surface for the T2 shared layer: `--diff`, `--activate`, `--clean`, `--status` |
 | `fleet-env.sh` | The only loader of `.env`. Sourced, never executed |
 
-`06`'s filename is historical: what it adds is the **VPU FFmpeg**, not Jellyfin —
-the server was dropped on 2026-09-25. The name is kept because it is cited
-across the repo.
+`06` was called `06-build-jellyfin.sh` until 2026-10-09. What it adds is the
+**VPU FFmpeg**, not Jellyfin — the server was dropped on 2026-09-25, and the
+name outlived it. It keeps the `06` number because the number, not the
+descriptive half, is what the docs and the forensic items cite; only the tail
+changed.
 
 ### `05-verify-boot.sh` is three-valued, and that matters
 

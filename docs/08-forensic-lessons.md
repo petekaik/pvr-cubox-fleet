@@ -6,7 +6,9 @@
 > record commands run against the old tree, including its prefix. The same applies to
 > `configs/rootfs/install-jellyfin.sh` and `docs/04-jellyfin-arm-config.md`, both deleted
 > with the retired server: where an item cites them, the *fact* is what survives, and item
-> 30 now states its own.
+> 30 now states its own. `scripts/06-build-jellyfin.sh` was renamed
+> `scripts/06-extend-rootfs-ffmpeg.sh` on 2026-10-09; items below keep the old name as
+> written, and the `06` number they cite is unchanged.
 
 **These are the numbered items that used to live inside `CLAUDE.md`.** They were
 extracted verbatim, numbering intact, so that every `item N` citation across the

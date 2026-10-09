@@ -4,6 +4,8 @@
 > mainline FFmpeg 9 at the packaging locations on 2026-10-09 (was: the fork's 7.1.4 under
 > `/usr/lib/jellyfin-ffmpeg-v4l2`) — see `docs/11-os-ffmpeg-upgrade.md`. Transcripts below
 > record commands run against the old tree, including its prefix.
+> `scripts/06-build-jellyfin.sh` was renamed `scripts/06-extend-rootfs-ffmpeg.sh` on
+> 2026-10-09; the `06` number it is cited by is unchanged.
 
 **Date:** 2026-09-17 (revision 2) · status revised 2026-09-24
 **Note:** this document was the repository's `README.md` until 2026-10-07. It is

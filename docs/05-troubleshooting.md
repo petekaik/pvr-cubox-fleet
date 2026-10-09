@@ -150,7 +150,7 @@ that catches people — `boot.scr` names a **path** instead of a bare filename.
    live nfsroot on the NAS. `/` is read-only over NFS, so a chroot into
    `/share/<BACKUP_VOLUME>/cubpxe/nfsroot` on the NAS cannot write `/boot` at all, and
    an initramfs generated there would not be in the tarball the atomic swap
-   deploys. Run it from `01-build-rootfs.sh` / `06-build-jellyfin.sh` /
+   deploys. Run it from `01-build-rootfs.sh` / `06-extend-rootfs-ffmpeg.sh` /
    `native-build-worker.sh`, all of which already do, then:
 
    ```bash
@@ -1307,7 +1307,7 @@ until the first `--deploy`, and is not a fallback you have before then).
    ./scripts/08-publish-rootfs.sh cubox-1
 
    ./scripts/01-build-rootfs.sh             # emulated fallback: base system
-   ./scripts/06-build-jellyfin.sh           # emulated fallback: the VPU FFmpeg
+   ./scripts/06-extend-rootfs-ffmpeg.sh     # emulated fallback: the VPU FFmpeg
    ```
 2. Deploy it — this uploads the tarball itself and performs the atomic swap:
    ```bash
