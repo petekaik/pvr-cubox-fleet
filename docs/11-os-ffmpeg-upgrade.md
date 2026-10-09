@@ -369,12 +369,27 @@ argument holds for 7.1 only, so this was re-proved rather than carried across a 
 and the option must not be removed on the strength of a different FFmpeg.
 
 One thing the gate could **not** close, stated plainly: the source's *published* artifact is
-dated `Oct 9 12:05`, before the deploy, so it was produced by the 7.1 binary and cannot stand
+dated `Oct 9 12:04`, before the deploy, so it was produced by the 7.1 binary and cannot stand
 as evidence for FFmpeg 9. Clearing it so the worker would redo it was declined as an
 unauthorised change to the served library. The worker's publish path on the new binary is
 proven independently — cubox-2, a real 1800 s source, `verify: ok … duration 1000/1000 of
-source`, 5499 s wall — and the source sits at 2 of `MAX_ATTEMPTS=3`, so the next normal pass
-that selects it settles it end-to-end with nothing done by hand.
+source`, 5499 s wall.
+
+**That gap does not close by itself, and an earlier revision of this section said it would.**
+It claimed the source "sits at 2 of `MAX_ATTEMPTS=3`, so the next normal pass that selects it
+settles it". Both halves are wrong, measured read-only on both boxes 2026-10-09T19:18Z:
+
+- **No skiplist carries a Dinofarmi entry.** Both read exactly as they have since 2026-09-25,
+  so the source is at **0** attempts — there was never a 2 to advance off, and nothing to
+  "advance off the skiplist" once it publishes.
+- **Attempts are moot regardless.** `is_done()` (`worker.sh:1144`) is tested at `:1335`,
+  *before* the attempts gate at `:1339`, and its `.mp4` (`449645845 B`, mtime `Oct 9 12:04`) is
+  present in the shared output root and far above the 1 MiB `MIN_BYTES` floor. The source is
+  `done`, so neither box will ever offer it again.
+
+So the gate's published half closes only by clearing that artifact, which is still declined.
+The expectation was an inference about code the code does not implement — the same shape as
+`docs/08` item 91: *a note that says what must be built is a hypothesis, not a specification.*
 
 **Second full-length publish, 2026-10-09T19:05:06Z.** cubox-2,
 `Futurama_-_Tohtori-Zoidberg-syö.ts` (844 MiB, 1800 s): `verify: ok -- 1023.8 MiB, duration

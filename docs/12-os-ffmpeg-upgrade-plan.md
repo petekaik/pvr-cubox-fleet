@@ -1553,13 +1553,23 @@ Expected: `13 of 13 done pairs` / `[ ok ]` / `Coverage is complete.`
 >
 > **The gate's "published" half is NOT satisfied on the new binary, and this is the honest
 > state.** The source's published artifact (`/mnt/transcoded/Dinofarmi-(S)/…Dinof.mp4`) is
-> dated `Oct 9 12:05` — **before** the deploy — so it was produced by the 7.1 binary plus the
+> dated `Oct 9 12:04` — **before** the deploy — so it was produced by the 7.1 binary plus the
 > workaround, and it cannot stand as evidence for FFmpeg 9. Clearing it so the worker would
 > redo it was **not** done: moving a published artifact out of the served library is a change
 > to shared production state, and it was declined as unauthorised. Arm A above proves the
 > encoder path on the new binary; what remains unproven end-to-end is *that source* through
 > the worker's publish path, which a normal pass will settle the next time the source is
 > selected (it sits at 2 of `MAX_ATTEMPTS=3`, so `worker.sh:1339` still selects it).
+>
+> **Corrected 2026-10-09T19:18Z, read-only, on both boxes — it will not settle itself.**
+> No skiplist on either box carries a Dinofarmi entry; both still read exactly as they did on
+> 2026-09-25, so the source is at **0** attempts, not 2. And attempts are moot either way:
+> `is_done()` (`worker.sh:1144`) is tested at `:1335`, *before* the attempts gate at `:1339`,
+> so with the artifact present (mtime `Oct 9 12:04`, 449645845 B — far above the 1 MiB
+> `MIN_BYTES` floor) the source is `done` and neither box offers it again. **The gate's
+> published half cannot close on its own** — only by clearing that artifact, which remains
+> declined. "A normal pass will settle it" was an inference about code the code does not
+> implement (`docs/08` item 91's shape).
 >
 > The worker's publish path on FFmpeg 9 is however **independently proven**, on cubox-2, on a
 > real 1800 s library source, during this same window:
