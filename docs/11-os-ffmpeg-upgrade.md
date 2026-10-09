@@ -1,6 +1,9 @@
 # OS + FFmpeg upgrade — Debian 13 trixie, kernel 6.12, built FFmpeg 9
 
-Status: **DESIGN — approved, not yet scheduled.**
+Status: **DELIVERED 2026-10-09.** The versions, the acceptance gate and the bench verdict are
+in "Delivered" at the end of this document. The design above is left as written, because the
+design is the thing the delivery is measured against — a design rewritten to match its own
+result cannot be measured against anything.
 Supersedes the "PARKED" note in the version inventory; the park was on *payoff*,
 and this upgrade is justified on a different axis (patch coverage and support
 runway), so the park does not apply.
@@ -224,19 +227,47 @@ never matters and the image never carries the old name:
 
 A suite bump is exactly where this project's silent traps live. Check, do not assume:
 
-- [ ] **`ffmpeg -encoders | grep v4l2m2m` on the built tree** — the gate that makes
+> **Checked 2026-10-09, on both boxes, after the reboot** — every item below is now ticked
+> from a measurement rather than a plan. Sources: `05-verify-boot.sh`'s FFmpeg block, direct
+> probes, and the boot itself.
+>
+> One item is deliberately **left open**, and one looked like a failure and is not.
+>
+> - **Open — the `imx6q_cpufreq` question.** The blacklist is present and the module is not
+>   loaded (`lsmod | grep -c imx6q_cpufreq` → 0), so the blacklist is doing what it says on
+>   this kernel. Whether it is *still needed* at 6.12 is a different question, and answering
+>   it means loading a module that item 19 records producing failures where one of them needs
+>   hands on the box. Not worth the risk to the fleet for a follow-up, which is what the item
+>   already says.
+> - **Not a failure — the initramfs hook is executable in the shipped image, and
+>   `update_initramfs=yes`.** `provision-rootfs.sh` silences both at the top (`:96-106`) and
+>   then **deliberately re-arms both** (`:1019-1045`) so that the build's own explicit
+>   `update-initramfs` call — the one whose initramfs actually ships — is not a silent no-op;
+>   each re-arm carries its own `FATAL` guard, so a failure there is loud. The silencing is a
+>   **build-time** measure, not a property of the finished image, and `nfsroot.old` (bookworm,
+>   `-rwxr-xr-x`, `update_initramfs=yes`) is byte-for-byte the same shape. Read as a
+>   regression for a moment; it is the documented design, unchanged by the upgrade.
+
+- [x] **`ffmpeg -encoders | grep v4l2m2m` on the built tree** — the gate that makes
       this whole design valid. The encoder the worker calls, by name.
-- [ ] **`ldd /usr/bin/ffmpeg` resolves everything with no RPATH** — the packaging
+      → `h264_v4l2m2m` present on both boxes (plus h263/hevc/mpeg4/vp8 `_m2m`).
+- [x] **`ldd /usr/bin/ffmpeg` resolves everything with no RPATH** — the packaging
       location's whole benefit, and item 33's trap with the check that catches it.
-- [ ] `command -v ffmpeg` is `/usr/bin/ffmpeg` — nothing else on the image provides
-      a second `ffmpeg` earlier on `PATH`.
-- [ ] `coda-vpu` still loads and `/dev/video*` appears (coda moved to
-      `chips-media/` at 6.8).
+      → both boxes: every library resolves; `readelf -d` reports 0 `RPATH`/`RUNPATH`.
+- [x] `command -v ffmpeg` is `/usr/bin/ffmpeg` — nothing else on the image provides
+      a second `ffmpeg` earlier on `PATH`. → both boxes.
+- [x] `coda-vpu` still loads and `/dev/video*` appears (coda moved to
+      `chips-media/` at 6.8). → `coda_vpu` loaded, `/dev/video0`–`/dev/video12`, and
+      `coda 2040000.vpu: coda-video-encoder registered as video2`.
 - [ ] `imx6q_cpufreq` blacklist: fixed in 6.12? If so the blacklist is a lie
-      (separate follow-up).
-- [ ] initramfs module list (`fec`, `at803x`, `imx2_wdt`, `nfs`) still resolves and
-      `modules.dep` is regenerated (item 17).
-- [ ] `/etc/kernel/postinst.d/initramfs-tools` silencing still works on trixie.
+      (separate follow-up). → **left open on purpose**; see above.
+- [x] initramfs module list (`fec`, `at803x`, `imx2_wdt`, `nfs`) still resolves and
+      `modules.dep` is regenerated (item 17). → proved by the boot itself: both boxes
+      came up netbooted, on the network, watchdog armed and `/mnt/recordings` readable
+      — item 17's failure mode is precisely "eth0 up but mute", and neither is.
+- [x] `/etc/kernel/postinst.d/initramfs-tools` silencing still works on trixie.
+      → yes, in the build: re-armed as designed and the build's guarded
+      `update-initramfs` call produced the initramfs both boxes boot from.
 
 ## Acceptance gate
 
@@ -273,3 +304,115 @@ set, which is exactly the state a rollback needs to leave.
   retired server, which remains possible for any tree built before 2026-09-25. Once
   no reusable tree can carry it, that code can never fire and belongs in its own
   change.
+
+## Delivered — 2026-10-09
+
+Every value below is a command's output, read off the boxes after the reboot, not a
+restatement of the design above.
+
+| | Delivered |
+|---|---|
+| Suite | `Debian GNU/Linux 13 (trixie)` |
+| Kernel | `6.12.107+deb13-armmp` |
+| FFmpeg | `n9.0.2`, built from mainline commit `946fcce07b6dcd0331c8cc609192aeff5e1924f8` |
+| Location | `/usr/bin/ffmpeg` and `/usr/lib/arm-linux-gnueabihf/`, **no RPATH** |
+| `ffmpeg` md5 | `78312248a202d26a63ecf40347c5679a` — identical on both boxes |
+| T2 layer | generation **0009**, `current` on both boxes |
+
+The kernel line is the one to read carefully: the version table above names `6.12.74-2`,
+which is what trixie's `linux-image-armmp` was when the design was written. By build time it
+was `6.12.107+deb13-armmp`. **The version that was built is the version recorded** — a target
+in a design is a target, and this line is evidence.
+
+**This is what makes the next rebuild a diff rather than a rediscovery.** `build-ffmpeg.sh`
+carries the tag and the verified commit; a newer `n9.0.x` tag, a rebuild, `02 --deploy`, `02`
+and a reboot is the whole update path — and it is **manual by design**. That is the cost stated
+under "Why a custom build" above, and it is the whole of the compensation for a self-built
+binary in a read-only image.
+
+### 1. `05-verify-boot.sh` — **92/92** on both boxes
+
+### 2. One real full-length transcode, on a source the 7.1 binary deadlocked on
+
+`rc=0`, a full-length **595.120 s** artifact (449893906 B), **frame 14828** — the same
+completion item 98 recorded for 7.1 on the same source. Run without the option on a scratch
+copy, that source wedged again: the encoder thread parked in `do_sys_poll`, every consumer
+futex-blocked, the frame counter frozen for 2334 of 2376 ticks.
+
+**So `-max_interleave_delta 1` is still required on FFmpeg 9.** Item 98's byte-identity
+argument holds for 7.1 only, so this was re-proved rather than carried across a major version,
+and the option must not be removed on the strength of a different FFmpeg.
+
+One thing the gate could **not** close, stated plainly: the source's *published* artifact is
+dated `Oct 9 12:05`, before the deploy, so it was produced by the 7.1 binary and cannot stand
+as evidence for FFmpeg 9. Clearing it so the worker would redo it was declined as an
+unauthorised change to the served library. The worker's publish path on the new binary is
+proven independently — cubox-2, a real 1800 s source, `verify: ok … duration 1000/1000 of
+source`, 5499 s wall — and the source sits at 2 of `MAX_ATTEMPTS=3`, so the next normal pass
+that selects it settles it end-to-end with nothing done by hand.
+
+### 3. `09-vpu-bench.sh` — **flat**
+
+Not a performance claim, and **not a like-for-like number**: item 41 measured a different
+recording, so a cross-run comparison is formally void. The like-for-like reading is *within*
+this run, one arm per box (item 98: two arms in the same second share `/dev/video2` and
+measure each other):
+
+| row | cubox-2 | cubox-1 |
+|---|---|---|
+| A exact Jellyfin chain | 93.4 s (0.32×) | 92.9 s (0.32×) |
+| B no yadif | 39.7 s | 37.4 s |
+| C no scale | 92.5 s | 93.2 s |
+| D no yadif, no scale | 37.7 s | 37.9 s |
+| E VPU decode + filters | rc=137, frames=0 | rc=137, frames=0 |
+| F VPU decode, no filters | rc=137, frames=0 | rc=137, frames=0 |
+| G video copy + aac | 14.1 s (2.13×) | 14.1 s (2.13×) |
+
+- **yadif is still ~58% of the pass** (B against A: 57.5% and 59.7%) — where item 41 left it.
+  No 32-bit-ARM NEON deinterlace exists in FFmpeg 9 either, so nothing was expected to move
+  and nothing did.
+- **C ≈ A**, so Jellyfin's scale filter is still a no-op at 1920×1080; item 41's correction to
+  item 39 stands.
+- **Item 49 is unchanged.** Both VPU-decode rows still hang at the 200 s cap with `frames=0`
+  and ~0 CPU-seconds burned — the coda decode hang is a property of this content and this
+  hardware, not of the FFmpeg version. VPU *decode* remains unusable on library content; the
+  worker's software-decode path is unaffected.
+
+The verdict is flat. The figures are here so the next reader can compare like with like, and
+**none of them may be quoted as a performance result** — this upgrade is justified on patch
+coverage and support runway, and on nothing else.
+
+### What the tools did not survive — and one thing the gate was saying wrongly
+
+- **`09-vpu-bench.sh` could not run as its own header instructs.** Both baked-in default
+  sources are gone from the library, and the matrix block died with
+  `ftot + : syntax error: operand expected` on the **first killed stream** — i.e. on the exact
+  outcome item 49 says to expect, because `frames()` printed nothing for a log with no frame
+  count and `par()` sums it inside `$(( ))`. `frames()` now prints `0`; the defaults are left
+  stale on purpose, since the alternative is hardcoding another library path that rots again,
+  and both blocks already fail self-explainably (a guarded `exit 2`, and a `SKIP` naming
+  `DSRC=`). Detail and the verification are in `docs/12` task 7 step 6.
+- **The VPU check in `05` reported a false FAIL after the bench, and the red was about
+  evidence, not the VPU.** That check grades the kernel log, and cubox-1's CODA960
+  "Initialized" line had been evicted from *both* sources it reads — the live dmesg ring
+  (oldest entry then 6902 s) and the journal, which is `Storage=volatile` and therefore a
+  size-capped tmpfs journal that 28 254 coda lines from the decode-hang arms pushed the
+  boot-time lines out of (cubox-2, with half as many, kept its own). A reboot restored it and
+  the check went green. The blind spot is real and is **left as-is deliberately**: turning that
+  branch into `unknown` would weaken the one verdict that has to stand when the firmware is
+  genuinely broken, and item 92's rule is that a check may not be softened to make a board
+  green. It belongs in its own change, with a durable log-independent VPU assertion behind it.
+- **The VPU check's green came with a sentence that was false, and the reboot had nothing to do
+  with it.** Chasing the FAIL above meant reading the surrounding verdicts properly, and the one
+  under the `ok` is appended by `${from_journal:+…}` — a gate that tests for unset-or-empty,
+  against a variable initialised `local from_journal=0`. `0` is a non-empty string, so the
+  suffix printed **on every run, on every box**: "recovered from the journal of this boot; the
+  live dmesg buffer no longer holds it", asserted while `dmesg`, asked directly, returned the
+  init line in 544 ms. Four runs out of four, `bash -x` showing `from_journal=0` throughout.
+  The verdict was never wrong — the branch is chosen by the greps, not by this variable — so no
+  census could see it, and it is the reading that sent this session looking for a log-eviction
+  mechanism that did not exist. **This one is fixed rather than recorded** (`local
+  from_journal=""`), because unlike the two above it is a defect rather than a limitation: both
+  directions are now driven by `scripts/test-verify-transcode.sh`, on the span extracted from
+  `05` rather than retyped, with a `--mutate` row that restores the original bug and goes red.
+  `docs/08` item 40 drew a conclusion from this suffix and is corrected there.
