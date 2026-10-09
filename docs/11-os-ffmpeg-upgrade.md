@@ -97,6 +97,25 @@ Two facts that make mainline safe here, and are *not* true of the fork:
 > the fallback is Debian's package at the same location — and the naming and
 > location parts of this design still stand.
 
+**MEASURED 2026-10-09** (`scripts/18-probe-ffmpeg9.sh`, `debian:trixie` under
+`--platform linux/arm/v7`, qemu): mainline FFmpeg **n9.0.2** at commit
+`946fcce07b6dcd0331c8cc609192aeff5e1924f8` configures for **`arm-linux-gnueabihf`** on
+armhf, from the fleet's own configure line, and reports
+
+```
+CONFIG_V4L2_M2M=yes
+CONFIG_H264_V4L2M2M_DECODER=yes
+CONFIG_H264_V4L2M2M_ENCODER=yes
+```
+
+So all three assumptions hold: armhf is a mainline architecture (the fork's
+abandonment was the fork's), the option set is the one the configure line was
+written against, and the encoder the worker calls by name is compiled in — not
+merely the mem2m API it sits on. The probe configures rather than builds (a full
+armv7 build under qemu is hours), so the object code is still proven by the real
+build's gate and by a real transcode; what it settles is that the option set has
+not moved. The tag is confirmed the newest `n9.0.x` and is pinned.
+
 ## Decisions taken
 
 | # | Decision | Choice |
