@@ -108,7 +108,7 @@ once by a clone silently resolving to FFmpeg 8.1.2 while the configure line was 
 - Produces: the pinned tag and its commit hash (consumed by Task 3), and an exit code.
   Non-zero means the design is invalid and Tasks 2–8 must not run.
 
-- [ ] **Step 1: Write the probe**
+- [x] **Step 1: Write the probe**
 
 Runs a `debian:trixie` **armhf** container on this Mac (qemu-arm-static, which this project
 already uses for whole rootfs builds — a `configure` is minutes, not hours). It clones,
@@ -185,7 +185,7 @@ echo
 echo "VERDICT: mainline FFmpeg $TAG configures for armhf with v4l2_m2m."
 ```
 
-- [ ] **Step 2: Run it, and read the verdict**
+- [x] **Step 2: Run it, and read the verdict**
 
 Run: `chmod +x scripts/18-probe-ffmpeg9.sh && ./scripts/18-probe-ffmpeg9.sh`
 
@@ -199,7 +199,7 @@ Expected:
 must not be written against flags nobody has checked. Bring the finding back before editing
 anything else.
 
-- [ ] **Step 3: Confirm the tag is the newest `n9.0.x`, then record it**
+- [x] **Step 3: Confirm the tag is the newest `n9.0.x`, then record it**
 
 ```bash
 git ls-remote --tags https://git.ffmpeg.org/ffmpeg.git 'refs/tags/n9.0.*' | awk '{print $2}' | sed 's|refs/tags/||' | sort -V | tail -5
@@ -216,7 +216,7 @@ qemu): mainline FFmpeg **n9.0.2** (<commit hash>) configures for armhf with
 pinned; the earlier unpinned clone resolved to 8.1.2 under a 7.x configure line.
 ```
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add scripts/18-probe-ffmpeg9.sh docs/11-os-ffmpeg-upgrade.md
@@ -255,7 +255,7 @@ EOF
 - Produces: `_ff_pair <primary> <fallback>` — echoes the first path that is executable, else
   the fallback. `FF` / `FFPROBE` resolved through it. Task 8 deletes the fallback.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `scripts/test-worker.sh`, immediately **before** the summary block at the bottom
 (the one that computes `PASS=` / `FAIL=` from `$RESULTS`). The harness already provides
@@ -321,13 +321,13 @@ else
 fi
 ```
 
-- [ ] **Step 2: Run it to verify it fails**
+- [x] **Step 2: Run it to verify it fails**
 
 Run: `./scripts/test-worker.sh`
 Expected: **FAIL** — `_ff_pair not found in worker.sh`, plus the two structural guards.
 Summary must be a non-zero exit.
 
-- [ ] **Step 3: Implement the resolution**
+- [x] **Step 3: Implement the resolution**
 
 In `configs/transcode/worker.sh`, replace lines 268-269:
 
@@ -373,12 +373,12 @@ explain *which host runs what* by naming the old prefix — "the fleet's only bu
 was true when written; the reason it gives for it is what changes, and Task 6 step 3 covers
 the consequence — the box now has an `ffmpeg` on `PATH`, so those gates start running there.
 
-- [ ] **Step 4: Run the test to verify it passes**
+- [x] **Step 4: Run the test to verify it passes**
 
 Run: `./scripts/test-worker.sh`
 Expected: PASS, and the count is the previous total + 6.
 
-- [ ] **Step 5: Mutation-prove the guard**
+- [x] **Step 5: Mutation-prove the guard**
 
 A guard that cannot go red is not a guard. Copy the worker, mutate it, and confirm the
 harness reports FAIL. The mutator must **abort unless it can read the change back off
@@ -425,7 +425,7 @@ name the guard it broke, not the artefact.
 
 Restore and re-run clean: `./scripts/test-worker.sh` → PASS.
 
-- [ ] **Step 6: Stage it into the T2 layer (do not activate yet)**
+- [x] **Step 6: Stage it into the T2 layer (do not activate yet)**
 
 Run: `./scripts/16-fleet-rollout.sh --diff` (must be clean — this is the T2/T3 disjointness
 gate), then `./scripts/16-fleet-rollout.sh --author`, then `./scripts/16-fleet-rollout.sh
@@ -434,7 +434,7 @@ gate), then `./scripts/16-fleet-rollout.sh --author`, then `./scripts/16-fleet-r
 Expected: a new staged generation whose manifest lists `transcode/worker.sh`. **Do not
 activate it here** — activation is Task 7's step 1, in sequence with the rebuild.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add configs/transcode/worker.sh scripts/test-worker.sh
