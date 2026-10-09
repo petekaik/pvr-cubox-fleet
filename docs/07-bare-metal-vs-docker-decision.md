@@ -144,9 +144,10 @@ running without reporting anything (CLAUDE.md Key Constraint 3). Reboot the box,
 The i.MX6 VPU is a **V4L2 mem2mem** device driven by mainline `coda-vpu` (module name
 `coda_vpu`), and it surfaces as `/dev/video0`–`/dev/video3` — **not** as `/dev/vpu`. There
 is no `/dev/vpu`, no `/dev/v4l2_mem2mem` and no `/dev/galcore` on this board: the first two
-are not mainline, and `galcore` is the Vivante GPU, unrelated to video transcoding. Full
-detail — the codec table, the firmware requirement, and why `ffmpeg -encoders` is not
-evidence of anything — is in `docs/04-jellyfin-arm-config.md`.
+are not mainline, and `galcore` is the Vivante GPU, unrelated to video transcoding. The
+codec envelope is in `CLAUDE.md`'s hardware table, the firmware the VPU needs (and that
+provisioning refuses to ship a rootfs without) is `configs/firmware/`, and why
+`ffmpeg -encoders` is not evidence of anything is docs/08-forensic-lessons.md item 35.
 
 Docker would have needed the nodes passed in explicitly:
 
@@ -193,6 +194,11 @@ Bare-metal Jellyfin on CuBox. Implementation:
 > 2, 3 and 5 below are gone; item 4 survives and is now the whole point. What is on the
 > boxes today is `configs/transcode/worker.sh` and its unit. The list is kept because item
 > 4's RPATH note and item 1's pin note are the two facts that cost the most to re-learn.
+>
+> **And the two files this list names were deleted 2026-10-09** — the installer and the
+> server with it. Item 1's pin fact is docs/08-forensic-lessons.md item 30; item 4's RPATH
+> note is history too, since the fleet's own FFmpeg now lives at the packaging locations,
+> where the loader finds its libraries with no RPATH at all (docs/11).
 
 1. Jellyfin installed into the shared rootfs by `configs/rootfs/install-jellyfin.sh`,
    which both build paths share. **All three packages are pinned to 10.10.7** — upstream
@@ -243,9 +249,10 @@ See docs/08-forensic-lessons.md item 30.
 > because it is the only written account of item 30's trap: on armhf, Jellyfin's repo still
 > advertises the architecture while the server package has been dropped from it, so a plain
 > `apt-get install jellyfin` fails outright and pinning only the metapackage silently pairs
-> a 10.10.7 server with a 12.1 web UI. `configs/rootfs/install-jellyfin.sh` is retired but
-> kept in the repo for the same reason, and `06`'s sanity check now asserts that
-> `/usr/bin/jellyfin` is **absent**. The VPU FFmpeg is unaffected and still ships.
+> a 10.10.7 server with a 12.1 web UI. **The installer that pinned it was deleted
+> 2026-10-09** — docs/08-forensic-lessons.md item 30 now states the finding itself rather
+> than citing the file — and `06`'s sanity check asserts that *no* jellyfin-named path is
+> present at all. The VPU FFmpeg is unaffected and still ships.
 
 The shared rootfs is debootstrapped from `main` only, then Jellyfin was installed from the
 Jellyfin repo by `configs/rootfs/install-jellyfin.sh`, which **both** build paths shared:
@@ -308,5 +315,5 @@ item 62 matched it arm for arm. Non-zero exit on any failure **or on any
 unanswerable check** — an `[????]` is not a pass (item 46/47).
 
 Prefer it to ad-hoc checks: several of the obvious
-manual checks pass on a broken box, and `docs/04-jellyfin-arm-config.md` lists the ones that
-do ("Verify — and why the obvious checks are not checks").
+manual checks pass on a broken box, and docs/08-forensic-lessons.md item 35 is the list of
+the ones that do — a VPU that transcode nothing while `ffmpeg -encoders` reports the encoder.

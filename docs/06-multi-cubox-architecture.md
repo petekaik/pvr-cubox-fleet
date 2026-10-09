@@ -165,7 +165,7 @@ Each would have shipped a silent failure. All three are in
 
 | Path | Tier | Why |
 |---|---|---|
-| the VPU FFmpeg (`/usr/lib/jellyfin-ffmpeg-v4l2/`) | T1 | identical on every node; the transcode worker is its only caller. It is also T1's build-time snapshot of what now lives in T2 and is edited on a box |
+| the VPU FFmpeg (`/usr/bin/ffmpeg`, libs in `/usr/lib/arm-linux-gnueabihf/`) | T1 | identical on every node; the transcode worker is its only caller. It is also T1's build-time snapshot of what now lives in T2 and is edited on a box |
 | `cubox-shared-apply`, `cubox-app`, their units and the timer | T1 | bootstrap — the mechanism by which T2 arrives cannot itself arrive via T2 |
 | `/mnt/shared` (the mountpoint **directory**) | T1 | a read-only root cannot create it and a `.mount` unit cannot either; `_mount_tmpfs` refuses to create a missing directory |
 | `/etc/hostname`, `/etc/hosts` | T3 | must differ |
@@ -280,7 +280,7 @@ hostname                                    # cubox-1
 cat /etc/hostname
 
 # Shared, from the image:
-ls /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg # from the NFS root
+ls /usr/bin/ffmpeg                         # from the NFS root
 
 # Shared, dynamic:
 cat /mnt/state/fleet/applied                # the generation this box applied

@@ -29,8 +29,8 @@ against the CMA pool. **The answer was to stop transcoding, not to speed it up:*
 run the identical pipeline once in batch, and every later viewing costs a
 direct play.
 
-The VPU FFmpeg at `/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg` is named after
-Jellyfin but the transcode worker is now its only caller. It is the reason the
+The VPU FFmpeg is at `/usr/bin/ffmpeg` — the packaging location, since
+2026-10-09 — and the transcode worker is its only caller. It is the reason the
 fleet exists — never delete it, and never describe it as removed.
 
 Full reasoning: [`docs/07`](docs/07-bare-metal-vs-docker-decision.md), and
@@ -171,7 +171,6 @@ values it depends on explicitly.
 | [`docs/01`](docs/01-target-cubox-specs.md) | Target hardware specs |
 | [`docs/02`](docs/02-storage-nfs-design.md) | Storage and NFS design |
 | [`docs/03`](docs/03-pxe-boot-design.md) | PXE/TFTP boot design |
-| [`docs/04`](docs/04-jellyfin-arm-config.md) | The armhf Jellyfin configuration and its traps |
 | [`docs/05`](docs/05-troubleshooting.md) | Troubleshooting, by symptom |
 | [`docs/06`](docs/06-multi-cubox-architecture.md) | The four-tier architecture |
 | [`docs/07`](docs/07-bare-metal-vs-docker-decision.md) | Bare metal vs Docker on this board |

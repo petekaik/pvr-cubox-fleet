@@ -1,5 +1,13 @@
 # Forensic Lessons — items 6–96
 
+> **Paths are as-of-their-writing and are deliberately not rewritten.** The fleet moved to
+> mainline FFmpeg 9 at the packaging locations on 2026-10-09 (was: the fork's 7.1.4 under
+> `/usr/lib/jellyfin-ffmpeg-v4l2`) — see `docs/11-os-ffmpeg-upgrade.md`. Transcripts below
+> record commands run against the old tree, including its prefix. The same applies to
+> `configs/rootfs/install-jellyfin.sh` and `docs/04-jellyfin-arm-config.md`, both deleted
+> with the retired server: where an item cites them, the *fact* is what survives, and item
+> 30 now states its own.
+
 **These are the numbered items that used to live inside `CLAUDE.md`.** They were
 extracted verbatim, numbering intact, so that every `item N` citation across the
 repo still resolves — `grep -n '^22\. ' docs/08-forensic-lessons.md`.
@@ -1932,6 +1940,14 @@ update Jellyfin, change VPU modules).
     session, 0.35x realtime, item 41), not the server version. Do not reopen it.
     The fleet's forward role is offline/batch FFmpeg transcoding, which does not go
     through Jellyfin at all.
+
+    *(The installer this item was written against, `configs/rootfs/install-jellyfin.sh`,
+    was deleted 2026-10-09 with the rest of the retired server's machinery. The finding
+    stands on its own: upstream dropped 32-bit ARM for the Jellyfin server at 10.10.7
+    while the repo still advertised armhf, so the install failed and pinning only the
+    version could not fix it. The fleet no longer installs from that repo at all — and
+    note that the *FFmpeg* fork's armhf abandonment is a different fact about a
+    different project, which does not apply to mainline FFmpeg.)*
 
 31. **The native build path's first *re-run* exposed a family of idempotency bugs that a
     single run cannot reveal — and each one's error message named the wrong culprit.**

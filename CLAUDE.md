@@ -16,9 +16,9 @@ transcoded content is served by the **containerized Jellyfin on Storage-NAS**
 boxes was measured at 0.30× realtime, so a Jellyfin on a CuBox was never going
 to serve a stream — the hardware only pays off in batch, where the wall clock
 does not matter. The `jellyfin` *server* package is out of the image
-(`configs/rootfs/install-jellyfin.sh` is RETIRED); the **VPU FFmpeg stays** at
-`/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg` and is the transcode worker's
-dependency. Treat any remaining "install/verify Jellyfin on the CuBox" work as
+(the installer for it was deleted 2026-10-09); the **VPU FFmpeg stays**, now as
+the fleet's own mainline build at `/usr/bin/ffmpeg`, and is the transcode
+worker's dependency. Treat any remaining "install/verify Jellyfin on the CuBox" work as
 obsolete — see `docs/07-bare-metal-vs-docker-decision.md` for the original
 reasoning, which is now history rather than a live decision.
 
@@ -211,7 +211,6 @@ pvr-cubox-fleet/
 │   ├── 01-target-cubox-specs.md       # CuBox i.MX6 hardware reference
 │   ├── 02-storage-nfs-design.md       # NFS exports, /etc and tmpfs layout
 │   ├── 03-pxe-boot-design.md          # DHCP/TFTP/HTTP/NFS boot flow
-│   ├── 04-jellyfin-arm-config.md      # HISTORICAL: the bare-metal Jellyfin design, now retired
 │   ├── 05-troubleshooting.md          # Failure modes and recovery
 │   ├── 06-multi-cubox-architecture.md # Shared rootfs + per-device state layering
 │   ├── 07-bare-metal-vs-docker-decision.md  # Why no Docker (decision rationale)
@@ -228,7 +227,6 @@ pvr-cubox-fleet/
 │   │   └── scripts/nfs-bottom/cubox-overlay  # runtime: mounts the tmpfs layers and the state export
 │   ├── rootfs/                        # chroot scripts
 │   │   ├── provision-rootfs.sh        # fleet provisioning -- SHARED by 01 and the native path
-│   │   ├── install-jellyfin.sh        # RETIRED 2026-09-25; kept as the item-30 record
 │   │   ├── build-ffmpeg.sh
 │   │   ├── native-build-worker.sh     # runs ON a CuBox; drives 07's remote build
 │   │   └── monitor_id.pub             # the monitor's ssh key (PUBLIC half); installed
@@ -249,16 +247,15 @@ pvr-cubox-fleet/
 │   │   ├── cubox-state-save.service.d/transcode-start.conf  # the /run start gate (item 54)
 │   │   ├── config.default             # tunables; CAPTURE_BUFFERS=64 and FREE_FACTOR=3 are load-bearing (16 deadlocks at EOF, item 52)
 │   │   └── transcode-ctl              # control surface (deliberately has no start/stop; use systemctl)
-│   ├── shared/                        # the shared DYNAMIC layer (T2, /mnt/shared) — item 77-79
+│   └── shared/                        # the shared DYNAMIC layer (T2, /mnt/shared) — item 77-79
 │   │   ├── cubox-shared-apply         # applier: validates a generation, copies into the tmpfs /etc
 │   │   ├── cubox-shared-apply.service # DefaultDependencies=no, After=cubox-state-restore, Before=basic
 │   │   ├── cubox-shared-apply.timer   # OnBootSec=6min, OnUnitActiveSec=15min — the convergence guarantee
 │   │   ├── cubox-app                  # authoring surface: stage / activate / rollback / status
 │   │   └── transcode-ctl-shim         # /usr/local/sbin shim (38 lines, not "4-line");
 │   │                                  #   it execs the real body, which is T2 content
-│   └── jellyfin-docker-compose.yml    # Reference (NOT USED — kept for comparison)
 └── scripts/
-    ├── 01-build-rootfs.sh             # Build Debian 12 armhf rootfs via Docker+qemu
+    ├── 01-build-rootfs.sh             # Build Debian trixie armhf rootfs via Docker+qemu
     ├── 02-prepare-pxe.sh              # Configure Backup-NAS NFS/TFTP (--deploy, --status)
     ├── 03-build-state.sh              # Build per-device state export (cubox-1|cubox-2 IP)
     ├── 04-flash-cubox.sh              # Flash MicroSD with uBoot + boot.scr (cubox-1|cubox-2)
@@ -280,6 +277,9 @@ pvr-cubox-fleet/
     │                                  #   every ffmpeg thread while it stands. ONE ARM PER
     │                                  #   BOX -- two in the same second share /dev/video2
     │                                  #   and measure each other, so both "wedge" (item 98)
+    ├── 18-probe-ffmpeg9.sh            # DIAGNOSTIC (2026-10-09): does mainline FFmpeg at the
+    │                                  #   pinned tag build for armhf with v4l2_m2m? Runs in
+    │                                  #   debian:trixie under qemu; answers before a rebuild
     ├── verify-built-rootfs.sh         # Inspect a built rootfs tree before publishing it
     ├── dtb-dump.py                    # Decompile a DTB back to source
     ├── test-worker.sh                 # Offline tests: config, state, skiplist, --limit handling
@@ -320,22 +320,27 @@ depend on the monitor repo** (item 90).
    The 2GB RAM constraint and the read-only NFS root both still hold; the
    decision outlived the Jellyfin server that prompted it.
 
-2. **Bare-metal FFmpeg with VPU requires a custom build.** The stock
-   `jellyfin-ffmpeg7` Debian package lacks `--enable-v4l2-m2m`. Build from
-   **`jellyfin/jellyfin-ffmpeg`** — the canonical upstream. `nyanmisaka/jellyfin-ffmpeg`
-   is only the FALLBACK clone URL in `configs/rootfs/build-ffmpeg.sh`, and this
-   file had that backwards until 2026-09-25: the fork's newest tag is v4.3.1-1
-   (FFmpeg 4.x), so pointing the build at it is a downgrade, not a preference.
-   Result lives at `/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg` on the shared rootfs.
+2. **Bare-metal FFmpeg with VPU requires a custom build.** Not because Debian's
+   package is broken — that was never measured, and `--enable-v4l2-m2m` is an
+   `[autodetect]` option trixie's build may well carry — but for runway: the
+   fleet would rather build from an upstream release branch it can follow than
+   from the distribution's patched one. Build mainline FFmpeg from
+   **`https://git.ffmpeg.org/ffmpeg.git`** at the tag pinned in
+   `configs/rootfs/build-ffmpeg.sh` (`FFMPEG_TAG`). Result lives at
+   `/usr/bin/ffmpeg` with its libraries in `/usr/lib/arm-linux-gnueabihf/` —
+   **the packaging locations**, so the loader finds them with no RPATH and
+   anything expecting the stock layout works. See `docs/11-os-ffmpeg-upgrade.md`.
 
-   **Do not confuse it with `jellyfin-ffmpeg7`.** The stock package (prefix
-   `/usr/lib/jellyfin-ffmpeg`, no `-v4l2`) is what the retired Jellyfin server
-   dragged in as a dependency; it has no `--enable-v4l2-m2m`, nothing on the fleet
-   links against it, and provisioning purges it. `/usr/lib/jellyfin-ffmpeg-v4l2`
-   is the ONLY jellyfin-named path the image keeps — every remnant scan in the
-   build and publish gates is an allow-list built on exactly that exception
-   (`docs/08-forensic-lessons.md` item 69). Installing the stock package on a
-   running box is not possible (read-only rootfs) and not needed.
+   **Nothing on the fleet is jellyfin-named any more.** It used to be: the retired
+   Jellyfin server dragged in the stock `jellyfin-ffmpeg7` package (prefix
+   `/usr/lib/jellyfin-ffmpeg`, no `v4l2`), and the fleet's own build lived at
+   `/usr/lib/jellyfin-ffmpeg-v4l2` — the one jellyfin-named path the image kept,
+   with every remnant scan in the build and publish gates built as an allow-list
+   on that exception (item 69). As of 2026-10-09 the build moved to the
+   packaging locations and the exception was removed with it: cleaner and
+   checker are again two uses of ONE criterion, a total jellyfin-name scan
+   (item 71). Installing the stock package on a running box is not possible
+   (read-only rootfs) and not needed.
 
 3. **Per-device state isolation.** The shared rootfs is read-only and the
    writable paths are tmpfs, so anything that must survive a reboot lives in
@@ -408,9 +413,6 @@ depend on the monitor repo** (item 90).
 ```bash
 # Validate shell script syntax
 for f in scripts/*.sh; do bash -n "$f" || echo "FAIL: $f"; done
-
-# Validate YAML
-python3 -c "import yaml; yaml.safe_load(open('configs/jellyfin-docker-compose.yml'))"
 
 # Offline suites. None touches the fleet. Run ALL SEVEN before publishing anything.
 # This list named four until 2026-10-06, and the two it omitted were the gates on the
@@ -510,14 +512,14 @@ ENVFILE/KEYFILE checks are never allowlisted, and
 list, and never an entry broader than one mount point or one file.
 
 - Backup-NAS admin SSH key: the site's standard admin key, shared with Storage-NAS
-- VPU FFmpeg source: **`https://github.com/jellyfin/jellyfin-ffmpeg`** (canonical
-  upstream, `FFMPEG_REPO` in `configs/rootfs/build-ffmpeg.sh`); the fork
-  `https://github.com/nyanmisaka/jellyfin-ffmpeg` is used only as the fallback
-  clone URL. There is no `release/7.1` branch — see item 2 under Key Constraints.
-- Jellyfin repo GPG key: `https://repo.jellyfin.org/jellyfin_team.gpg.key` —
-  retained only inside the RETIRED `configs/rootfs/install-jellyfin.sh`, which is
-  kept as the record of the armhf trap (item 30). Nothing on the fleet installs
-  from this repo any more.
+- VPU FFmpeg source: **`https://git.ffmpeg.org/ffmpeg.git`** (mainline,
+  `FFMPEG_REPO` in `configs/rootfs/build-ffmpeg.sh`) at the pinned `FFMPEG_TAG`.
+  The fork `jellyfin/jellyfin-ffmpeg` it replaced is no longer referenced
+  anywhere — see item 2 under Key Constraints and `docs/11-os-ffmpeg-upgrade.md`.
+- Jellyfin repo GPG key: retired with the server. The key
+  (`https://repo.jellyfin.org/jellyfin_team.gpg.key`) lived only inside the
+  installer that was deleted 2026-10-09; nothing on the fleet installs from that
+  repo any more. The armhf trap it recorded is docs/08 item 30.
 - uBoot source: mainline `https://source.denx.de/u-boot/u-boot`, tag
   `v2024.10`, `mx6cuboxi_defconfig`. The SolidRun tree has no
   `v2024.01-cubox-i` tag — its newest is `v2017.09-rc2` and it predates working
@@ -629,7 +631,7 @@ When extending this plan:
      thing or nothing at all. `/dev/vpu` and `/dev/galcore` are not mainline and
      should not be expected; the VPU surfaces as `/dev/video*`
    - Rebuild kernel + initrd if changing the module list, then redeploy
-   - Test VPU via: `/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg -encoders | grep v4l2`
+   - Test VPU via: `/usr/bin/ffmpeg -encoders | grep v4l2`
 
 
 ## Forensic lessons — items 6–96

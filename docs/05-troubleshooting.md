@@ -10,9 +10,10 @@
 >   `configs/transcode/` are the source of truth for the parts they own.
 > - **Retired, kept as history** — anything about running a Jellyfin *server* on
 >   the CuBox, `jellyfin.service`, `/var/lib/jellyfin`, or Jellyfin's own
->   transcode settings. Phase 5 carries its own RETIRED banner; the VPU FFmpeg
->   at `/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg` is the one Jellyfin-named path
->   that survives, and it is the transcode worker's dependency, not a server.
+>   transcode settings. Phase 5 carries its own RETIRED banner; the VPU FFmpeg is
+>   the transcode worker's dependency, not a server — and since 2026-10-09 it is
+>   the fleet's own mainline build at `/usr/bin/ffmpeg`, so **no Jellyfin-named
+>   path exists on the fleet at all** (docs/11).
 > - **Superseded rather than retired** — anything prescribing overlayfs, or
 >   sizing a workload by counting Jellyfin clients or Docker pulls. The fleet
 >   runs one bare-metal worker and no containers; writability is tmpfs
@@ -692,11 +693,12 @@ is the reason that copy exists. Confirm either way with
 >   the transcode worker is now their only caller.
 >
 > **Never read this retirement as "the VPU FFmpeg was removed."** It was not. It is at
-> `/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg`, it is still built by
+> `/usr/bin/ffmpeg` — the packaging location, since 2026-10-09 — it is still built by
 > `configs/rootfs/build-ffmpeg.sh`, and it is the fleet's whole reason for existing.
 
-Jellyfin was apt-installed directly on the shared rootfs. The compose file under
-`configs/` is a reference kept for comparison and is NOT used. Any step that
+Jellyfin was apt-installed directly on the shared rootfs. The compose file that
+`configs/` used to carry was a reference kept for comparison and was never used;
+it was deleted 2026-10-09 along with the installer. Any step that
 mentions a container, a compose file or a device-passthrough entry is describing
 the abandoned design — see `docs/07-bare-metal-vs-docker-decision.md`.
 
@@ -819,8 +821,8 @@ config file:
 curl -s http://192.0.2.66:8096/System/Info | grep -o '"FFmpegPath":"[^"]*"'
 ```
 
-Expected: `/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg`. If it names the stock
-`jellyfin-ffmpeg7` path, the custom build is present but unreferenced — Jellyfin
+Expected: `/usr/bin/ffmpeg`. If it names the stock `jellyfin-ffmpeg7` path, the
+fleet's build is present but unreferenced — Jellyfin
 does not take `EncoderPath` from `encoding.xml` for this. Set it in the UI under
 Dashboard → Playback → FFmpeg path, after confirming the binary runs at all
 (next section).
@@ -843,7 +845,7 @@ ssh cubox-1 'f=$(ls -t /var/log/jellyfin/FFmpeg.Transcode-*.log | head -1)
 Then the reason. The recordings are **1080i**:
 
 ```bash
-ssh cubox-1 '/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe -v error -select_streams v:0 \
+ssh cubox-1 '/usr/bin/ffprobe -v error -select_streams v:0 \
   -show_entries stream=field_order,profile,level -of default=nw=1 \
   "/mnt/recordings/<dir>/<file>.ts"'
 # field_order=tt   <- interlaced, top-field-first
@@ -876,30 +878,39 @@ scratch.** Three ffmpeg processes were spawned for a watch that lasted ten secon
   and hangs until killed (see the decoder-hang entry below).
 - A bigger `cma=` — this is not a CMA fault; see the one-transcode entry below.
 
-Full measurement matrix in `docs/04-jellyfin-arm-config.md` (Test 5) and docs/08-forensic-lessons.md item 41.
+Full measurement matrix in docs/08-forensic-lessons.md items 39 and 41.
 
 ### "The VPU ffmpeg exits 127, or cannot open libavdevice.so.61"
+
+> **Retired 2026-10-09 — this symptom can no longer occur.** It belonged to the
+> fleet's own build under `/usr/lib/jellyfin-ffmpeg-v4l2`, whose libraries sat
+> beside the binary and needed an RPATH. FFmpeg now lives at the packaging
+> locations, so its libraries are in `/usr/lib/arm-linux-gnueabihf` — on the
+> loader's default path, with no RPATH involved. The entry is kept because the
+> *diagnosis* was the expensive part: a load-path failure reads as a missing
+> encoder, and the two have opposite remedies (docs/08-forensic-lessons.md
+> item 33).
 
 That is a **load-path failure, not a missing encoder**, and the build is fine:
 
 ```text
-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg: error while loading shared libraries:
+/usr/bin/ffmpeg: error while loading shared libraries:
 libavdevice.so.61: cannot open shared object file: No such file or directory
 ```
 
-The libraries are installed beside the binary in `$FFMPEG_PREFIX/lib`; nothing
-had put that directory on the loader search path. It is fixed in the build with
-`--extra-ldflags="-Wl,-rpath,$FFMPEG_PREFIX/lib"` (docs/08-forensic-lessons.md item 33), which
-writes the path into the ELF headers and so depends on nothing at boot. An
-`/etc/ld.so.conf.d/` entry **cannot** work here: `/etc` is a tmpfs seeded from a
-cpio archive generated two steps *before* FFmpeg installs, so the file would be
-present in the build chroot and gone on the running box.
+A library the binary declares is not reachable. Under the old layout it was
+installed beside the binary in `$FFMPEG_PREFIX/lib` and nothing had put that
+directory on the loader search path, so a `grep v4l2m2m` on a hand-built path
+answered it. An `/etc/ld.so.conf.d/` entry **cannot** work here either way:
+`/etc` is a tmpfs seeded from a cpio archive generated two steps *before* FFmpeg
+installs, so the file would be present in the build chroot and gone on the
+running box.
 
-Confirm the diagnosis in one command by supplying the path by hand:
+Confirm the diagnosis in one command — under the packaging layout there is
+nothing to supply by hand:
 
 ```bash
-ssh root@192.0.2.66 'LD_LIBRARY_PATH=/usr/lib/jellyfin-ffmpeg-v4l2/lib \
-  /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg -encoders | grep v4l2m2m'
+ssh root@192.0.2.66 '/usr/bin/ffmpeg -encoders | grep v4l2m2m'
 ```
 
 If that lists `h264_v4l2m2m`, the build was never broken. Before re-running a
@@ -965,7 +976,7 @@ gets slower until nothing finishes — 2× software transcode ran to the 200s ca
 second software stream crawling at 0.16× realtime per stream is not the same fault.
 Neither is fixable by tuning, and one box carries one transcode either way. Measured
 detail, including why the single stream is only 0.35× realtime, is in
-`docs/04-jellyfin-arm-config.md` Test 4.
+docs/08-forensic-lessons.md items 39 and 41.
 
 ---
 

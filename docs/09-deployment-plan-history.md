@@ -1,5 +1,10 @@
 # PVR Project — Multi-CuBox i4Pro Deployment Plan
 
+> **Paths are as-of-their-writing and are deliberately not rewritten.** The fleet moved to
+> mainline FFmpeg 9 at the packaging locations on 2026-10-09 (was: the fork's 7.1.4 under
+> `/usr/lib/jellyfin-ffmpeg-v4l2`) — see `docs/11-os-ffmpeg-upgrade.md`. Transcripts below
+> record commands run against the old tree, including its prefix.
+
 **Date:** 2026-09-17 (revision 2) · status revised 2026-09-24
 **Note:** this document was the repository's `README.md` until 2026-10-07. It is
 kept as the plan's own record; the current front door is `../README.md`.

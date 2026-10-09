@@ -316,10 +316,6 @@ if (( ! ALREADY )); then
     rcopy "$REPO_DIR/configs/rootfs/provision-rootfs.sh" "$CUBOX_USER@$CUBOX_IP:$SRC/"
     remote "mkdir -p $SRC/rootfs-src"
 
-    # install-jellyfin.sh is staged but no longer invoked (retired 2026-09-25;
-    # the bare-metal Jellyfin server is gone). It travels with the build so the
-    # worker's step 8 comment can point at a file that is actually present.
-    rcopy "$REPO_DIR/configs/rootfs/install-jellyfin.sh" "$CUBOX_USER@$CUBOX_IP:$SRC/rootfs-src/"
     rcopy "$REPO_DIR/configs/rootfs/build-ffmpeg.sh"     "$CUBOX_USER@$CUBOX_IP:$SRC/rootfs-src/"
     rcopy "$REPO_DIR/configs/state"                      "$CUBOX_USER@$CUBOX_IP:$SRC/state-src"
     rcopy "$REPO_DIR/configs/initramfs"                  "$CUBOX_USER@$CUBOX_IP:$SRC/initramfs-src"
