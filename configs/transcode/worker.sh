@@ -264,9 +264,27 @@ load_config() {
 }
 load_config "$STATE_DIR/config"
 
+# _ff_pair <primary> <fallback> -- echo the first path that is executable.
+# Deliberately not a loop over a list: two candidates is the whole requirement
+# (YAGNI), and the second one is scheduled for deletion (docs/12 task 8).
+_ff_pair() {
+    if [ -x "$1" ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi
+}
+
 set_defaults() {
-    FF="${FF:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg}"
-    FFPROBE="${FFPROBE:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe}"
+    # The FFmpeg pair. /usr/bin/ffmpeg is where the fleet's own build now installs
+    # (docs/11, docs/12 task 3) -- the packaging location, so nothing has to know a
+    # private prefix any more.
+    #
+    # The SECOND candidate is the pre-upgrade hand-built prefix, and it exists for
+    # EXACTLY ONE RELEASE. The path is baked into the image (T1) while this default
+    # is delivered by the shared layer (T2), and the two deploy on different clocks:
+    # a box rebooted onto the new image before this generation arrived would have no
+    # binary at all, and one that kept the old name would break on every boot after
+    # the rebuild. A candidate list makes the ordering stop mattering. Removed in
+    # the activation that follows the rebuild -- see docs/12, task 8.
+    FF="${FF:-$(_ff_pair /usr/bin/ffmpeg /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg)}"
+    FFPROBE="${FFPROBE:-$(_ff_pair /usr/bin/ffprobe /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe)}"
 
     SRC_ROOT="${SRC_ROOT:-/mnt/recordings}"
     # These two come from the image's /etc/cubox-fleet.env (sourced above) or from

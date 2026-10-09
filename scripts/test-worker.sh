@@ -344,15 +344,21 @@ FP_R="$(command -v ffprobe 2>/dev/null)"
 if [ -z "$FF_R" ] || [ -z "$FP_R" ]; then
     # WHICH HOST SKIPS WHAT IS THE OTHER WAY ROUND FROM WHAT YOU WOULD GUESS.
     # Measured 2026-10-03: cubox-1 has no `ffmpeg` on PATH -- the fleet's only
-    # build is at /usr/lib/jellyfin-ffmpeg-v4l2/bin/ -- so this section RUNS on
+    # build was at /usr/lib/jellyfin-ffmpeg-v4l2/bin/ -- so this section RUNS on
     # the Mac and is SKIPPED on the box, while the item 68 and pass-boundary
     # guards below are SKIPPED on the Mac (no flock) and RUN on the box. Neither
     # host runs the whole file: 153 checks here, 136 there, 0 failed on both.
+    #
+    # THAT ASYMMETRY IS ENDING (docs/12 task 3): the fleet's FFmpeg moves to
+    # /usr/bin/ffmpeg, so the box gains an ffmpeg on PATH and starts running these
+    # gates too. The direction is the good one -- more coverage on the box, which
+    # is where the fleet is -- but the two counts converge and "136 on the box"
+    # stops being a number to hold (item 89: green names a host).
     echo "  [----] no local ffmpeg/ffprobe: artifact gates SKIPPED (not passed)"
 else
     # verify_artifact reads $FFPROBE, not $FP_R -- without this it invoked the
-    # worker's default /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe, which does not
-    # exist on the Mac, so every gate failed against a healthy artifact. That is
+    # worker's default (then /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe), which does
+    # not exist on the Mac, so every gate failed against a healthy artifact. That is
     # the same class of bug the gates exist to catch, one level up in the harness.
     FF="$FF_R"; FFPROBE="$FP_R"
     export FF FFPROBE
@@ -1217,6 +1223,105 @@ chk "sourcing worker.sh is inert" \
     "$(bash -c ". \"$WORKER\" --showconf 2>/dev/null; echo RETURNED" | tail -1)" "RETURNED"
 chk "executing worker.sh still runs main" \
     "$(bash "$WORKER" --help 2>&1 | grep -c 'offline batch transcode worker')" "1"
+
+
+# ---------------------------------------------------------------------------
+# The FFmpeg path (docs/12 task 2). T2, and the ONLY place the binary's location
+# is configured -- there is no FF= in any config file.
+#
+# Why a candidate list rather than a bare path: the path lives in the IMAGE (T1)
+# and this default lives in the WORKER (T2), and the two deploy on different
+# clocks. On the old image /usr/bin/ffmpeg is absent, so a bare rename would make
+# every job fail from the reboot until the T2 timer converged (6-15 min per boot,
+# every boot). The fallback makes the ordering stop mattering.
+#
+# Extraction-verbatim (item 84): the function is graded as SHIPPED, and the
+# control arm breaks that same shipped text rather than trusting that it can fail
+# (item 45).
+# ---------------------------------------------------------------------------
+FFPAIR="$(awk '/^_ff_pair\(\) \{/,/^\}/' "$WORKER" 2>/dev/null)"
+SD="$(awk '/^set_defaults\(\) \{/,/^\}/' "$WORKER" 2>/dev/null)"
+
+# BOTH lines are graded, and each is graded by RESOLUTION rather than by text.
+#
+# Two rounds of measurement got this here. The first version grepped set_defaults
+# for the substring `_ff_pair` and passed against every mutant, including one that
+# dropped the fallback argument and one that called a renamed function -- a
+# substring match cannot see either (and a retyping would be no better, item 58).
+# The second version graded the shipped expression resolved against a controlled
+# filesystem, which caught both of those -- and still passed a mutant that removed
+# FFPROBE's fallback, because it only ever looked at FF. The worker calls both;
+# one graded line is half a guard.
+i=0
+for re in 'FF="\${FF:-[^}]*}"' 'FFPROBE="\${FFPROBE:-[^}]*}"'; do
+    i=$((i+1))
+    expr="$(printf '%s\n' "$SD" | grep -o "$re" | head -1)"
+    if [ -z "$FFPAIR" ] || [ -z "$expr" ]; then
+        bad "FF[$i]: no _ff_pair and/or no candidate expression in worker.sh"
+        continue
+    fi
+    # Everything below is derived FROM the shipped line -- the variable it assigns
+    # and the two candidates it passes -- so it holds for both lines and keeps
+    # holding if either's paths change. Hardcoding 'FF' and the ffmpeg paths made
+    # the second line resolve nothing and its control vacuous, which is how this
+    # was found rather than argued about.
+    vn="${expr%%=*}"
+    pair="$(printf '%s\n' "$expr" | sed 's/.*_ff_pair //; s/)}"$//')"
+    prim="${pair%% *}"; fall="${pair#* }"
+    if [ "$prim" = "$pair" ] || [ -z "$fall" ]; then
+        bad "FF[$i]: could not read two candidates from the shipped line: $expr"
+        continue
+    fi
+    pn="$(basename "$prim")"; fn="$(basename "$fall")"
+    d="$T/ffpair$i"; rm -rf "$d"; mkdir -p "$d/new" "$d/old"
+    : > "$d/new/$pn"; chmod +x "$d/new/$pn"
+    : > "$d/old/$fn"; chmod +x "$d/old/$fn"
+
+    # Run the SHIPPED expression with its two candidates redirected into the scratch
+    # tree, so the arms control which of them exist. Expected stderr is discarded.
+    resolve() (
+        eval "$FFPAIR"; unset "$vn"
+        eval "$(printf '%s\n' "$1" | sed \
+            -e "s|$prim|$2/new/$pn|" -e "s|$fall|$2/old/$fn|")" 2>/dev/null
+        printf '%s\n' "${!vn}"
+    )
+
+    chk "FF[$i]: the packaging path present -> it wins" \
+        "$(resolve "$expr" "$d")" "$d/new/$pn"
+    rm -f "$d/new/$pn"
+    chk "FF[$i]: absent on an old image -> the fallback wins" \
+        "$(resolve "$expr" "$d")" "$d/old/$fn"
+    rm -f "$d/old/$fn"
+    chk "FF[$i]: neither present -> the fallback NAME is what gets reported" \
+        "$(resolve "$expr" "$d")" "$d/old/$fn"
+
+    # Can this go red? Drop the fallback argument and require the old-image arm to
+    # have nothing left to resolve. A suite that cannot fail its own subject is item
+    # 45's shape, and this is the mutant that defeated the first attempt.
+    #
+    # The sed keeps the `)` closing the command substitution. Stripping it too gives
+    # `"${FF:-$(_ff_pair x}"` -- a PARSE error, which goes red for a reason that has
+    # nothing to do with the fallback, i.e. a vacuous control that looks green
+    # (item 95: a diagnostic's own failure misread as the finding).
+    noca="$(printf '%s\n' "$expr" | sed "s| $fall)}|)}|")"
+    if [ "$noca" = "$expr" ]; then
+        bad "FF[$i] control: could not strip the fallback -- control is vacuous"
+    else
+        # One argument, so the call trips set -u on $2 or yields the empty string.
+        # Both are the point: the fallback ARGUMENT is what makes the old-image arm
+        # resolve anything.
+        chk "FF[$i] control: without its fallback argument the old-image arm has nothing to resolve" \
+            "$(resolve "$noca" "$d")" ""
+    fi
+done
+
+# An explicit FF= (environment or per-device config) must still WIN. The operator
+# escape hatch cannot be re-taken by the code that supplies the default.
+if printf '%s\n' "$SD" | grep -qE '^ *FF="\$\{FF:-'; then
+    ok "FF: keeps its \${FF:-...} override"
+else
+    bad "FF: lost its \${FF:-...} override -- an explicit FF= would be ignored"
+fi
 
 
 # Re-derive from the file: the in-memory counters structurally cannot see a check
