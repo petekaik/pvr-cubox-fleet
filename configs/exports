@@ -13,15 +13,15 @@
 #      sectioned INI form, not export-line form:
 #
 #          [Access]
-#          /share/HDA_DATA/cubpxe = rw
+#          /share/<BACKUP_VOLUME>/cubpxe = rw
 #          [AllowIP]
-#          /share/HDA_DATA/cubpxe = *
+#          /share/<BACKUP_VOLUME>/cubpxe = *
 #          [SquashOption]
-#          /share/HDA_DATA/cubpxe = no_root_squash
+#          /share/<BACKUP_VOLUME>/cubpxe = no_root_squash
 #          [AnonUID]
-#          /share/HDA_DATA/cubpxe = 65534
+#          /share/<BACKUP_VOLUME>/cubpxe = 65534
 #          [AnonGID]
-#          /share/HDA_DATA/cubpxe = 65534
+#          /share/<BACKUP_VOLUME>/cubpxe = 65534
 #
 #      Raw export lines placed in that file are SILENTLY IGNORED. This was
 #      verified by putting only our own line in the file and observing that
@@ -37,7 +37,7 @@
 # ---------------------------------------------------------------------------
 # Resulting export (verified with `exportfs -v` on 2026-09-17):
 #
-#   /share/HDA_DATA/cubpxe
+#   /share/<BACKUP_VOLUME>/cubpxe
 #       <world>(rw,async,wdelay,insecure,no_root_squash,no_subtree_check)
 #
 # The CuBox does NOT mount this directly. It mounts three subdirectories of it:
@@ -55,7 +55,7 @@
 # is named in a form mountd does not advertise.
 #
 # THE MOUNT PATH MUST USE THE SHORT FORM: /cubpxe/shared, never
-# /share/HDA_DATA/cubpxe/shared. QTS's mountd resolves a requested path against
+# /share/<BACKUP_VOLUME>/cubpxe/shared. QTS's mountd resolves a requested path against
 # its export namespace, so the real filesystem path fails to match an export and
 # serves the EXPORT ROOT instead -- rc=0, no error, wrong directory. Measured on
 # cubox-1 in a staged klibc chroot, and it is version-dependent: the real form
@@ -65,7 +65,7 @@
 #
 # Note the asymmetry, because it catches people: BACKUP_CUBOX_DIR in
 # scripts/02-prepare-pxe.sh and scripts/03-build-state.sh is the REAL path
-# (/share/HDA_DATA/cubpxe) and is correct as written -- those run over SSH, where
+# (/share/<BACKUP_VOLUME>/cubpxe) and is correct as written -- those run over SSH, where
 # the real filesystem path is the one that exists. Only the NFS *export* path
 # takes the short form.
 #
@@ -112,11 +112,11 @@
 #
 #   * comma-separated list -> gen_exports emits the client specs with NO
 #     separator between them, e.g.
-#         "/share/HDA_DATA/cubpxe" 192.0.2.66(rw,...)192.0.2.67(rw,...)
+#         "/share/<BACKUP_VOLUME>/cubpxe" 192.0.2.66(rw,...)192.0.2.67(rw,...)
 #     which exportfs rejects outright with "bad option list".
 #
 #   * space-separated list -> gen_exports emits
-#         "/share/HDA_DATA/cubpxe" 192.0.2.66 192.0.2.67(rw,...)
+#         "/share/<BACKUP_VOLUME>/cubpxe" 192.0.2.66 192.0.2.67(rw,...)
 #     where .66 becomes a separate client with DEFAULT options (read-only) and
 #     only .67 gets the rw options. Silently wrong.
 #

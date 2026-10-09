@@ -44,7 +44,9 @@ NAS="$WORK/nas"
 # volume leaves every path un-rewritten and 16 goes looking for generations on
 # the real filesystem, with the failures surfacing 16 cases away from the cause.
 # NASX is built from the same variable so the two cannot disagree.
-CUBOX_DIR_AS_SEEN=/share/HDA_DATA/cubpxe
+# The volume name is synthetic, not the docs' <BACKUP_VOLUME>: < and > are
+# REDIRECTION OPERATORS, so an unquoted placeholder here is not a string.
+CUBOX_DIR_AS_SEEN=/share/fixture-nas-vol/cubpxe
 NASX="$NAS$CUBOX_DIR_AS_SEEN"
 BOX1="$WORK/cubox-1"
 BOX2="$WORK/cubox-2"
@@ -132,7 +134,7 @@ FAKE_BOX="$bx"
 # as its state export. Without it the rewrite would leave those paths absolute
 # and the rm would land on the machine RUNNING THE SUITE. A stub that does not
 # model the path is a stub that cannot fail safely.
-for p in /mnt/state /mnt/shared "${FAKE_CUBOX_DIR:-/share/HDA_DATA/cubpxe}" /etc; do
+for p in /mnt/state /mnt/shared "${FAKE_CUBOX_DIR:-/share/fixture-nas-vol/cubpxe}" /etc; do
     cmd="${cmd//$p/$bx$p}"
 done
 

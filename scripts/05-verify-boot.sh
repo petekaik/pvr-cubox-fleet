@@ -849,7 +849,7 @@ verify_one() {
                 bad "this box applied generation '$S_APPLIED' but the fleet is on '$S_CURRENT'"
                 info "within one timer tick this is normal; a box that stays behind is not."
                 info "The monitor's SharedLayerApplied check grades this with a grace" 
-                info "window -- that check lives in ~/projects/sentinel now"
+                info "window -- that check lives in <MONITOR_REPO> now"
             fi
 
             # 5. Disjointness (item 77). A path the applier owns that ALSO exists in

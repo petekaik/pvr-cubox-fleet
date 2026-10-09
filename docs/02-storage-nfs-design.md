@@ -17,7 +17,7 @@ on a timer. Neither is an overlay layer.
 ```
 Backup-NAS (192.0.2.60)
 
-/share/HDA_DATA/cubpxe/            <- the NFS export (a QTS SHARE)
+/share/<BACKUP_VOLUME>/cubpxe/            <- the NFS export (a QTS SHARE)
 ├── nfsroot/                       <- shared Debian rootfs, mounted ro at /
 │                                     T1: kernel, modules, firmware, the /etc
 │                                     seed, the applier. Rebuild to change
@@ -34,7 +34,7 @@ Backup-NAS (192.0.2.60)
 │   └── cubox-2/
 └── images/                        <- backup storage
 
-/share/HDA_DATA/Public/cubpxe-boot/   <- TFTP root (opentftpd)
+/share/<BACKUP_VOLUME>/Public/cubpxe-boot/   <- TFTP root (opentftpd)
 ├── zImage
 ├── initrd.img
 └── imx6q-cubox-i.dtb
@@ -55,7 +55,7 @@ In summary, QTS exports exactly one path, configured through its own INI
 mechanism (`/etc/config/nfssetting`, driven by `scripts/02-prepare-pxe.sh`):
 
 ```
-/share/HDA_DATA/cubpxe    <world>(rw,async,wdelay,insecure,no_root_squash,no_subtree_check)
+/share/<BACKUP_VOLUME>/cubpxe    <world>(rw,async,wdelay,insecure,no_root_squash,no_subtree_check)
 ```
 
 The CuBox never mounts that path. It mounts **three subdirectories**:
@@ -70,7 +70,7 @@ The CuBox never mounts that path. It mounts **three subdirectories**:
 exports the whole of it, and a subdirectory of an exported share is reachable
 through it without being an export of its own — which is already how the other
 two work. What it needs is the mount path in the **short advertised form**,
-`/cubpxe/shared` rather than `/share/HDA_DATA/cubpxe/shared`; the real filesystem
+`/cubpxe/shared` rather than `/share/<BACKUP_VOLUME>/cubpxe/shared`; the real filesystem
 path fails to match an export under NFSv3 and silently serves the export **root**
 (`rc=0`, wrong directory). Item 20 has the matrix, and `configs/exports` has the
 asymmetry worth remembering: `BACKUP_CUBOX_DIR` in `02-`/`03-` *is* the real path
@@ -108,7 +108,7 @@ the state export during boot — has no TCP support at all and understands only
 
 **The export path must be the SHORT advertised form.** `nfsroot=` carries
 `192.0.2.60:/cubpxe/nfsroot`, not the real filesystem path
-`/share/HDA_DATA/cubpxe/nfsroot`. QTS's `mountd` resolves a requested path
+`/share/<BACKUP_VOLUME>/cubpxe/nfsroot`. QTS's `mountd` resolves a requested path
 against its export namespace, and given the real path it fails to match an
 export and serves the **export root** instead — `rc=0`, no error, wrong
 directory. The failure is version-dependent, which is why it presents as
@@ -116,14 +116,14 @@ anything but a path problem:
 
 | `nfsroot=` path form | `nfsvers` | result |
 |---|---|---|
-| real `/share/HDA_DATA/cubpxe/nfsroot` | **3** | **export root** — rc=0, silent, WRONG |
+| real `/share/<BACKUP_VOLUME>/cubpxe/nfsroot` | **3** | **export root** — rc=0, silent, WRONG |
 | real | 2 | valid Debian root |
 | short `/cubpxe/nfsroot` | 3 | valid Debian root |
 | short | 2 | valid Debian root |
 
 Measured on cubox-1; full method and consequences in docs/08-forensic-lessons.md item 20.
 
-**`BACKUP_CUBOX_DIR=/share/HDA_DATA/cubpxe` is correct as written.** It is a
+**`BACKUP_CUBOX_DIR=/share/<BACKUP_VOLUME>/cubpxe` is correct as written.** It is a
 NAS-side filesystem path used over SSH, where the real path is the right one.
 Only the *NFS export path* takes the short form. Do not "fix" one to match the
 other.
@@ -224,7 +224,7 @@ reboot.
 boot.** The box then runs whatever the image's `/etc` seed and the last state
 restore gave it, which is a working box one generation behind. The monitor's
 `SharedLayerApplied` check is what makes that visible; `shared_fallback` in
-`boxfacts.sh` is the probe. (The monitor moved to `~/projects/sentinel` on
+`boxfacts.sh` is the probe. (The monitor moved to `<MONITOR_REPO>` on
 2026-10-06 -- both the check and the probe live there now. Nothing on the fleet
 depends on it.)
 
@@ -309,7 +309,7 @@ because macOS `/bin/bash` is 3.2.
 
 ### Reset one device's state
 ```bash
-rm -rf /share/HDA_DATA/cubpxe/state/cubox-1     # on the NAS
+rm -rf /share/<BACKUP_VOLUME>/cubpxe/state/cubox-1     # on the NAS
 ./scripts/03-build-state.sh cubox-1 192.0.2.66
 ssh root@192.0.2.66 reboot
 ```

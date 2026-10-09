@@ -114,7 +114,9 @@ chmod +x "$BIN/scp"
 # or it is testing this file's spelling rather than 03's behaviour.
 FIX_BACKUP=192.0.2.60
 FIX_STORAGE=192.0.2.50
-FIX_RECPATH=/share/CACHEDEV1_DATA/Programs/pvr/media/recordings
+# Synthetic volume name for the same reason test-fleet-rollout.sh gives: an
+# unquoted <BACKUP_VOLUME> would be a redirection, not a path.
+FIX_RECPATH=/share/fixture-media-vol/Programs/pvr/media/recordings
 run03() { PATH="$BIN:$PATH" \
     BACKUP_IP="$FIX_BACKUP" BACKUP_USER=admin BACKUP_CUBOX_DIR="$NAS" \
     STORAGE_IP="$FIX_STORAGE" RECORDINGS_PATH="$FIX_RECPATH" \

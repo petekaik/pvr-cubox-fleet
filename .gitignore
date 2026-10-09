@@ -2,7 +2,7 @@
 .backup-20260923/
 
 # Python bytecode from the monitor's suites. The monitor moved out entirely
-# (see ~/projects/sentinel) but a stray checkout of its tests would leave these.
+# (see <MONITOR_REPO>) but a stray checkout of its tests would leave these.
 __pycache__/
 *.pyc
 
@@ -47,7 +47,7 @@ prompt-deploy-cubox.txt
 # BELT AND BRACES, NOT THE FIRST LINE OF DEFENCE.
 #
 # The monitor's private key was DELETED from this tree when the monitor moved
-# to ~/projects/sentinel; its live copy is ~/.ssh/cubox-monitor_ed25519, which
+# to <MONITOR_REPO>; its live copy is ~/.ssh/cubox-monitor_ed25519, which
 # the sentinel repo's deploy.sh reads. Nothing here should ever re-create this
 # path. If it does, this entry keeps it out of history -- and `git status`
 # staying quiet about it is the tell that it came back.

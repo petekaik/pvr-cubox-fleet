@@ -72,7 +72,7 @@ Summary:
 
 ```bash
 # On shared rootfs (one-time, applies to all CuBoxes)
-chroot /share/HDA_DATA/cubpxe/nfsroot /bin/bash <<'EOF'
+chroot /share/<BACKUP_VOLUME>/cubpxe/nfsroot /bin/bash <<'EOF'
 # Jellyfin official repo
 curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key | \
     gpg --dearmor -o /etc/apt/keyrings/jellyfin.gpg
@@ -107,7 +107,7 @@ EOF
 ### Build dependencies
 
 ```bash
-chroot /share/HDA_DATA/cubpxe/nfsroot /bin/bash <<'EOF'
+chroot /share/<BACKUP_VOLUME>/cubpxe/nfsroot /bin/bash <<'EOF'
 apt install -y --no-install-recommends \
     build-essential cmake yasm nasm pkg-config \
     libx264-dev libx265-dev libvpx-dev libfdk-aac-dev \
@@ -127,7 +127,7 @@ EOF
 This fork has i.MX6/Rockchip VPU patches and is the basis for official Jellyfin builds:
 
 ```bash
-chroot /share/HDA_DATA/cubpxe/nfsroot /bin/bash <<'EOF'
+chroot /share/<BACKUP_VOLUME>/cubpxe/nfsroot /bin/bash <<'EOF'
 cd /usr/src
 git clone https://github.com/nyanmisaka/jellyfin-ffmpeg-dev.git
 cd jellyfin-ffmpeg-dev
@@ -141,7 +141,7 @@ EOF
 Check for i.MX6-specific branches or patches in the fork:
 
 ```bash
-chroot /share/HDA_DATA/cubpxe/nfsroot /bin/bash <<'EOF'
+chroot /share/<BACKUP_VOLUME>/cubpxe/nfsroot /bin/bash <<'EOF'
 cd /usr/src/jellyfin-ffmpeg-dev
 git branch -r | grep -iE "(imx|cubox|coda|vpu)"
 # If a specific branch exists:
@@ -156,7 +156,7 @@ If no branch exists, apply patches manually:
 ### Configure and build
 
 ```bash
-chroot /share/HDA_DATA/cubpxe/nfsroot /bin/bash <<'EOF'
+chroot /share/<BACKUP_VOLUME>/cubpxe/nfsroot /bin/bash <<'EOF'
 cd /usr/src/jellyfin-ffmpeg-dev
 
 ./configure \
@@ -235,14 +235,14 @@ docker run --rm --platform linux/arm/v7 \
 ```bash
 # Either:
 # a) From Mac-built tarball
-scp cubpxe-build/ffmpeg-v4l2/usr/local.tar.gz admin@192.0.2.60:/share/HDA_DATA/cubpxe/
+scp cubpxe-build/ffmpeg-v4l2/usr/local.tar.gz admin@192.0.2.60:/share/<BACKUP_VOLUME>/cubpxe/
 
 # b) Or rebuild on CuBox
 # (slower, ~1 hour)
 
 # Either way, install to rootfs:
 ssh admin@192.0.2.60 '
-  cd /share/HDA_DATA/cubpxe
+  cd /share/<BACKUP_VOLUME>/cubpxe
   tar xzf /tmp/ffmpeg-v4l2.tar.gz -C nfsroot/
   # Or rebuild via chroot
 '
@@ -364,7 +364,7 @@ a running box must match what the script writes or the next save reverts it.
 ```
 # Recordings from Storage-NAS. noauto + automount so an unreachable or slow
 # Storage-NAS degrades the library instead of blocking boot.
-192.0.2.50:/share/CACHEDEV1_DATA/Programs/pvr/media/recordings /mnt/recordings nfs vers=3,tcp,ro,nolock,noauto,x-systemd.automount,x-systemd.idle-timeout=60 0 0
+192.0.2.50:/share/<STORAGE_VOLUME>/Programs/pvr/media/recordings /mnt/recordings nfs vers=3,tcp,ro,nolock,noauto,x-systemd.automount,x-systemd.idle-timeout=60 0 0
 
 # Jellyfin refuses to start with its data directory on a network filesystem
 # (upstream hard guard), so these are RAM.

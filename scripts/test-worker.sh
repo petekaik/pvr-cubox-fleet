@@ -1177,6 +1177,33 @@ chk "stall/coerce a valid 9 survives"  "$STALL_SAMPLES" "9"
 STALL_POLL=15; STALL_SAMPLES=20   # restore, so no later section sees the probe
 
 
+# ---------------------------------------------------------------------------
+# #97. Sourcing worker.sh must be INERT; executing it must still work.
+# ---------------------------------------------------------------------------
+# `main` was called unconditionally, so a diagnostic doing
+# `. /etc/cubox-transcode/worker.sh` over ssh did not return from the `.`: it
+# entered the pass loop, and when the session ended it was orphaned and kept
+# running passes on cubox-1 for 2d15h. Both halves are asserted, because a guard
+# that makes sourcing inert and ALSO stops the unit running is not a fix -- the
+# unit is `ExecStart=/bin/bash /etc/cubox-transcode/worker.sh loop`, and that is
+# the one caller that must still reach main.
+#
+# THE MODE IS LOAD-BEARING, and both alternatives were measured rather than
+# reasoned. Sourcing with NO argument -- the faithful reproduction, since that is
+# what the stray ran -- does not turn the mutant RED, it HANGS: main falls to its
+# `loop` arm and the harness waits forever, on this Mac and on a box, where it
+# would start a real pass (item 89). `--help` is no better: the read-only gate
+# above the guard runs even when sourced, so it exits having printed the header.
+# `--showconf` is a real read-only mode that returns, so the mutant exits without
+# a pass and the fixed file still reaches the guard. `tail -1` because the fixed
+# file legitimately prints config first -- the assertion is that control RETURNS,
+# not that nothing was printed.
+chk "sourcing worker.sh is inert" \
+    "$(bash -c ". \"$WORKER\" --showconf 2>/dev/null; echo RETURNED" | tail -1)" "RETURNED"
+chk "executing worker.sh still runs main" \
+    "$(bash "$WORKER" --help 2>&1 | grep -c 'offline batch transcode worker')" "1"
+
+
 # Re-derive from the file: the in-memory counters structurally cannot see a check
 # that ran in a subshell, and this is the line the exit code depends on. awk rather
 # than grep -c because grep exits 1 on no-match, which would need its own guard and

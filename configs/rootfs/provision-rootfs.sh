@@ -27,7 +27,7 @@ set -euo pipefail
 : "${TRANSCODED_PATH:?TRANSCODED_PATH is not set -- copy .env.example to .env and fill it in}"
 
 # The shared layer's export, in the SHORT advertised form (/cubpxe/shared) rather
-# than the real path under /share/HDA_DATA: QTS serves the export root for the
+# than the real path under /share/<BACKUP_VOLUME>: QTS serves the export root for the
 # short form and, silently, something else for the wrong one
 # (docs/08-forensic-lessons.md item 20). One variable rather than one fstab line
 # and one applier default, because those two have to agree exactly or the layer
@@ -139,7 +139,7 @@ apt-get install -y --no-install-recommends \
 #
 #   mac_id.pub      the operator. This is the way in when nothing else works,
 #                   so it must not depend on anything the box does at runtime.
-#   monitor_id.pub  the sentinel container on Storage-NAS (~/projects/sentinel;
+#   monitor_id.pub  the sentinel container on Storage-NAS (<MONITOR_REPO>;
 #                   it was called cubox-monitor until 2026-10-06, which is why
 #                   the key's own comment still says so). A service
 #                   credential: least privilege, revocable by dropping its

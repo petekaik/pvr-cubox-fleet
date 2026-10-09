@@ -220,7 +220,7 @@ test -s "$BUILD_DIR/mac_id.pub" \
 test -s "$BUILD_DIR/monitor_id.pub" \
     || { echo "ERROR: $REPO_DIR/configs/rootfs/monitor_id.pub is missing or empty;" >&2
          echo "       every box-side monitor check would be UNKNOWN. See" >&2
-         echo "       ~/projects/sentinel/docs/architecture.md." >&2; exit 1; }
+         echo "       <MONITOR_REPO>/docs/architecture.md." >&2; exit 1; }
 test -s "$BUILD_DIR/state-src/cubox-state" \
     || { echo "ERROR: $STATE_SRC/cubox-state is missing" >&2; exit 1; }
 test -s "$BUILD_DIR/initramfs-src/hooks/cubox-overlay" \

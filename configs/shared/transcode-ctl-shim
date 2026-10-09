@@ -15,7 +15,7 @@
 # live fleet as two different paths with identical md5s, one of them silently
 # overwriting the other at every boot.
 #
-# The monitor (a separate project now -- ~/projects/sentinel) reads the BODY's
+# The monitor (a separate project now -- <MONITOR_REPO>) reads the BODY's
 # md5 at /etc/cubox-transcode/transcode-ctl as its
 # drift fact, which is the copy that tracks the repository. This shim is
 # deliberately not what it reads: a shim is stable by design and would always

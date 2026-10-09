@@ -169,7 +169,7 @@ UBOOT_VOLUME="${UBOOT_VOLUME:-cubox-uboot}"
 TFTP_SUBDIR="cubpxe-boot"
 
 # SHORT (advertised) path form -- /cubpxe/nfsroot, NOT the real filesystem path
-# /share/HDA_DATA/cubpxe/nfsroot.
+# /share/<BACKUP_VOLUME>/cubpxe/nfsroot.
 #
 # QTS's mountd resolves a requested path against its EXPORT NAMESPACE, where
 # this share lives at /cubpxe (that is what `showmount -e` advertises). Given
@@ -180,8 +180,8 @@ TFTP_SUBDIR="cubpxe-boot"
 # as a path problem at all. Measured on cubox-1 with klibc's own /bin/nfsmount
 # staged out of the deployed initrd:
 #
-#     real  /share/HDA_DATA/cubpxe/nfsroot + nfsvers=3  -> export root   (WRONG)
-#     real  /share/HDA_DATA/cubpxe/nfsroot + nfsvers=2  -> the rootfs
+#     real  /share/<BACKUP_VOLUME>/cubpxe/nfsroot + nfsvers=3  -> export root   (WRONG)
+#     real  /share/<BACKUP_VOLUME>/cubpxe/nfsroot + nfsvers=2  -> the rootfs
 #     short /cubpxe/nfsroot                + nfsvers=3  -> the rootfs
 #     short /cubpxe/nfsroot                + nfsvers=2  -> the rootfs
 #

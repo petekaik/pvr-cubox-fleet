@@ -60,7 +60,7 @@ fleet_indirect() {
 # environment, and every script in this tree advertises the opposite in its own
 # header ("Environment overrides: BACKUP_IP, ..."). The damage is not theoretical
 # -- the first run of scripts/test-state-build.sh with the sourcing version sent
-# the suite at /share/HDA_DATA/cubpxe instead of its fixture tree, because .env
+# the suite at /share/<BACKUP_VOLUME>/cubpxe instead of its fixture tree, because .env
 # quietly overwrote the BACKUP_CUBOX_DIR the suite had set. A configuration file
 # that silently outranks the command line is the failure mode this whole exercise
 # is about.

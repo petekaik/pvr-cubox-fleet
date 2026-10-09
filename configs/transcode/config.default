@@ -224,6 +224,33 @@ FREE_FACTOR=3
 # deleted by the publish; it survives only because a snapshotter was copying it
 # every 20 s. A success destroys its own evidence -- see item 65's converse.)
 #
+# ---------------------------------------------------------------------------
+# AND 128 DOES NOT HELP EITHER, which was measured rather than assumed, and it is
+# the measurement that reframes the whole knob. cubox-1, 2026-10-09, one source
+# (`Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts`, 595.25 s, TWO video streams, and
+# bit-corrupt -- `non-existing SPS 0`, `non-existing PPS 0`, `decode_slice_header
+# error`, `no frame!`):
+#
+#     at 64:  DEADLOCK  frame 13953  (killed by the stall watchdog)
+#     at 128: DEADLOCK  frame 13953  (killed by the stall watchdog)
+#
+# Same frame, three runs, two pool sizes, both confirmed in the running argv. The
+# log had written 237 `Increase num_capture_buffers` warnings before the fatal
+# event, so the pool was being exhausted repeatedly MID-RUN, long before the drain
+# -- which is why a larger pool only moved the warnings, not the failure.
+#
+# So the pool size is not the variable for THIS source, and the honest reading of
+# the table above is narrower than it first looks: 64 removed the failure on the
+# three sources where it was tested, and 128 removed nothing on this one. Neither
+# is a fix for a corrupt drain. The real defect stays upstream -- FFmpeg's
+# `v4l2_receive_packet()` skips submission when `s->draining` and reaches
+# `v4l2_dequeue_v4l2buf(ctx, -1)`, i.e. `poll()` with an infinite timeout and no
+# error path. Raising the pool widens the window; it does not close it.
+#
+# This value is left at 64: it is the one with evidence behind it, and 128 has now
+# been tried on the source that actually fails and bought nothing. Re-raising it
+# is a one-line edit -- but do not read a raise as a remedy for a corrupt source.
+#
 # Delivery is a config edit, and it takes effect on the next pass -- no reboot, no
 # redeploy, no rebuild. That is the intended shape for a per-device knob.
 # ---------------------------------------------------------------------------

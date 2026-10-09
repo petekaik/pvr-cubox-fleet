@@ -74,7 +74,7 @@ expect sudo "cached credential expired" \
 expect sudo "wrong password" \
     "Sorry, try again."
 expect sudo "not permitted to run it at all" \
-    "petekaik is not in the sudoers file.  This incident will be reported."
+    "<USER> is not in the sudoers file.  This incident will be reported."
 
 echo "== a genuinely claimed device =="
 expect claimed "the EBUSY the block was originally written for" \

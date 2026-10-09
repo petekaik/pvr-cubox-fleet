@@ -120,7 +120,7 @@ that catches people — `boot.scr` names a **path** instead of a bare filename.
    ```bash
    ssh admin@192.0.2.50
    mkdir -p /tmp/nfs-test
-   mount -t nfs -o vers=3,tcp 192.0.2.60:/share/HDA_DATA/cubpxe/nfsroot /tmp/nfs-test
+   mount -t nfs -o vers=3,tcp 192.0.2.60:/share/<BACKUP_VOLUME>/cubpxe/nfsroot /tmp/nfs-test
    ls /tmp/nfs-test | head
    umount /tmp/nfs-test
    ```
@@ -142,12 +142,12 @@ that catches people — `boot.scr` names a **path** instead of a bare filename.
 **Fix:**
 1. Verify initrd.img exists at correct path:
    ```bash
-   ssh admin@192.0.2.60 'ls -la /share/HDA_DATA/cubpxe/tftp/cubox/'
+   ssh admin@192.0.2.60 'ls -la /share/<BACKUP_VOLUME>/cubpxe/tftp/cubox/'
    ```
 2. Verify initrd.img is for the right kernel version
 3. Rebuild the initrd **in the rootfs build, then redeploy** — do not patch the
    live nfsroot on the NAS. `/` is read-only over NFS, so a chroot into
-   `/share/HDA_DATA/cubpxe/nfsroot` on the NAS cannot write `/boot` at all, and
+   `/share/<BACKUP_VOLUME>/cubpxe/nfsroot` on the NAS cannot write `/boot` at all, and
    an initramfs generated there would not be in the tarball the atomic swap
    deploys. Run it from `01-build-rootfs.sh` / `06-build-jellyfin.sh` /
    `native-build-worker.sh`, all of which already do, then:
@@ -173,7 +173,7 @@ that catches people — `boot.scr` names a **path** instead of a bare filename.
 **Fix:**
 1. Verify rootfs has systemd:
    ```bash
-   ssh admin@192.0.2.60 'ls /share/HDA_DATA/cubpxe/nfsroot/lib/systemd/systemd'
+   ssh admin@192.0.2.60 'ls /share/<BACKUP_VOLUME>/cubpxe/nfsroot/lib/systemd/systemd'
    ```
 2. If missing, rebuild rootfs with `systemd-sysv` package
 
@@ -1305,7 +1305,7 @@ until the first `--deploy`, and is not a fallback you have before then).
 3. Re-extract kernel + initrd + DTB into the **TFTP** root. Both steps are
    required: `--deploy` swaps only the rootfs tree, so a new rootfs paired with
    the previous `initrd.img` boots the wrong path. The TFTP root defaults to
-   `/share/HDA_DATA/Public/cubpxe-boot` (`TFTP_SHARE` / `TFTP_SUBFOLDER`), and
+   `/share/<BACKUP_VOLUME>/Public/cubpxe-boot` (`TFTP_SHARE` / `TFTP_SUBFOLDER`), and
    the old boot files are overwritten in place with no backup.
    ```bash
    ./scripts/02-prepare-pxe.sh
@@ -1336,8 +1336,8 @@ the 426 MB rootfs tarball has copied across for months without ever showing this
 Fix: create the directory on the far side first, and copy the *contents*:
 
 ```bash
-ssh admin@192.0.2.60 "mkdir -p '/share/HDA_DATA/cubpxe/shared/.seed.tmp'"
-scp -q -r "$SEED/." admin@192.0.2.60:/share/HDA_DATA/cubpxe/shared/.seed.tmp/
+ssh admin@192.0.2.60 "mkdir -p '/share/<BACKUP_VOLUME>/cubpxe/shared/.seed.tmp'"
+scp -q -r "$SEED/." admin@192.0.2.60:/share/<BACKUP_VOLUME>/cubpxe/shared/.seed.tmp/
 ```
 
 `scp -O` (the legacy SCP protocol, which creates the target itself) also works
@@ -1398,7 +1398,7 @@ ls -l /mnt/state/transcode/ /mnt/state/transcode/run/ 2>&1
 
 # From SSH to Backup-NAS
 echo "=== Backup-NAS ==="
-ssh admin@192.0.2.60 'df -h; showmount -e localhost; cat /etc/exports; ls -la /share/HDA_DATA/cubpxe/tftp/cubox/'
+ssh admin@192.0.2.60 'df -h; showmount -e localhost; cat /etc/exports; ls -la /share/<BACKUP_VOLUME>/cubpxe/tftp/cubox/'
 ```
 
 ---

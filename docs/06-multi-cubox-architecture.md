@@ -380,7 +380,7 @@ deploy has run.
 
 ```bash
 # On the NAS
-rm -rf /share/HDA_DATA/cubpxe/state/cubox-1
+rm -rf /share/<BACKUP_VOLUME>/cubpxe/state/cubox-1
 ./scripts/03-build-state.sh cubox-1 192.0.2.66
 ssh root@192.0.2.66 reboot
 ```
@@ -501,11 +501,11 @@ On Backup-NAS:
 
 | Path | Purpose | Tier |
 |---|---|---|
-| `/share/HDA_DATA/cubpxe/nfsroot/` | shared RO Debian (~1 GB) | T1 |
-| `/share/HDA_DATA/cubpxe/shared/` | shared RW dynamic layer: `generations/<n>/`, `current`, `apps/` | T2 |
-| `/share/HDA_DATA/cubpxe/state/cubox-N/` | per-device persistence (~100 MB) | T3 |
-| `/share/HDA_DATA/cubpxe/images/` | backup storage | — |
-| `/share/HDA_DATA/Public/cubpxe-boot/` | TFTP root: zImage, initrd.img, DTB | T1 |
+| `/share/<BACKUP_VOLUME>/cubpxe/nfsroot/` | shared RO Debian (~1 GB) | T1 |
+| `/share/<BACKUP_VOLUME>/cubpxe/shared/` | shared RW dynamic layer: `generations/<n>/`, `current`, `apps/` | T2 |
+| `/share/<BACKUP_VOLUME>/cubpxe/state/cubox-N/` | per-device persistence (~100 MB) | T3 |
+| `/share/<BACKUP_VOLUME>/cubpxe/images/` | backup storage | — |
+| `/share/<BACKUP_VOLUME>/Public/cubpxe-boot/` | TFTP root: zImage, initrd.img, DTB | T1 |
 
 On each CuBox SD card: SPL + `u-boot.img`, and a FAT partition holding
 `boot-<cubox-id>.scr`. A boot card is a few MB of actual content.

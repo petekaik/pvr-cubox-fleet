@@ -1652,11 +1652,17 @@ status() {
 #
 # The terminator is now "the first line that is neither a comment nor blank",
 # i.e. the `set -uo pipefail` below, so this cannot go stale.
+#
+# `BASH_SOURCE[0]`, NOT `$0`. It was `$0`, which is this file's path only when it
+# is EXECUTED -- so a sourced `. worker.sh --help` (the read-only gate above the
+# guard at the end of the file runs even when sourced) asked awk for the help text
+# of a file called `bash`, got `can't open file bash`, and printed no help at all.
+# Same assumption, and the same fix, as the guard at the end of this file.
 print_help() {
     awk 'NR > 1 {
              if ($0 !~ /^#/ && $0 !~ /^[[:space:]]*$/) exit
              sub(/^# ?/, ""); print
-         }' "$0"
+         }' "${BASH_SOURCE[0]}"
 }
 
 # The read-only modes, named ONCE. Both the pre-lock gate at the bottom of this
@@ -1734,12 +1740,50 @@ main() {
 # description available and belongs on stderr beside our line rather than in
 # place of it.
 
-# The read-only modes answer HERE, above the lock, and exit. See the block above
+# ---------------------------------------------------------------------------
+# Is this file the PROGRAM, or was it loaded BY one? Decided once, here.
+# ---------------------------------------------------------------------------
+#
+# It has to be decided once: two top-level sites below act on the answer (this
+# gate and the tail), and a second hand-written test for the same fact is this
+# repo's retyping hazard (items 57/58/84).
+#
+# `main` used to be called unconditionally, so a consumer that loaded this file
+# for its functions or variables -- a diagnostic doing
+# `. /etc/cubox-transcode/worker.sh` over ssh, which is the obvious way to ask
+# "what does this box think its config is?" -- did not return from the `.` at
+# all: it entered the pass loop, held the shell forever, and when the ssh session
+# ended it was orphaned to init and KEPT RUNNING PASSES.
+#
+# Measured on cubox-1, 2026-10-09: a config-dump one-liner from the 2026-10-06
+# audit was still alive 2d15h later (ppid 1, stderr /dev/null, child `sleep 300`
+# = IDLE_EMPTY). The evidence was not in the journal -- the stray's stderr was
+# /dev/null, so only the shared log file saw it: 138 pass starts since 00:00
+# against 69 in the journal, in pairs ~2 s apart, which is the flock serialising
+# two loops. Three consequences, all silent: `systemctl stop cubox-transcode` did
+# not stop transcode work (item 54's shape, in the one place an experiment needs
+# it most), the box read the recordings tree twice, and a controlled comparison
+# could be confounded by a job the unit never started.
+#
+# `BASH_SOURCE[0]` against `$0`, not `$0` against a literal: that pair is what
+# distinguishes "this file is the program" from "this file was loaded by one", and
+# it is the only form that stays right under `bash -c`, a pipe, or any wrapper
+# that reports its own name as $0. print_help() above needed the same correction.
+_MAIN=0
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then _MAIN=1; fi
+
+# The read-only modes answer HERE, above the lock. See the block above
 # dispatch_readonly() for why, and for which modes deliberately stay below it.
+#
+# THE `exit` IS GATED TOO, and that is the same defect one line down: a sourced
+# `. worker.sh --showconf` used to print the config and then EXIT THE CALLER's
+# shell. Printing is the part worth keeping -- that is a useful thing to ask a box,
+# and it is bounded -- so a sourcer gets the output and control comes back.
 if read_only_mode; then
     compute_index
     dispatch_readonly
-    exit $?
+    _rc=$?
+    if [ "$_MAIN" = 1 ]; then exit "$_rc"; fi
 fi
 
 # LOCK is environment-overridable so the regression guard in scripts/test-worker.sh
@@ -1772,7 +1816,7 @@ mkdir -p "$(dirname "$LOCK")"
 #       parsed the old file -- bash does not re-read a script it is executing.
 #
 # The irony is that this was already measured and written down on 2026-09-26, in
-# ~/projects/sentinel/app/boxfacts.sh (then configs/monitor/app/boxfacts.sh),
+# <MONITOR_REPO>/app/boxfacts.sh (then configs/monitor/app/boxfacts.sh),
 # which reports the lock with THREE values
 # (held/free/absent) and says in as many words that `held` "deliberately does
 # NOT mean 'busy transcoding': the lock is held through the 300 s idle sleep
@@ -1846,5 +1890,11 @@ with_lock() {
 pass()      { with_lock pass_body; }
 probe_run() { with_lock probe_run_body; }
 
-main
-exit $?
+# Run main only when this file IS the program -- see the `_MAIN` block above the
+# read-only gate for the measurement this comes from. It is the last statement in
+# the file for a reason: `main` calls `pass`/`probe_run`, so both must already be
+# defined, and bash executes top-level statements in order.
+if [ "$_MAIN" = 1 ]; then
+    main
+    exit $?
+fi

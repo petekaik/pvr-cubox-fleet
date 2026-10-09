@@ -114,7 +114,7 @@ ls -la "$BACKUP_CUBOX_DIR" 2>/dev/null || echo "(no $BACKUP_CUBOX_DIR)"
 echo; echo "=== free ==="
 # The share root, derived rather than spelled out: BACKUP_CUBOX_DIR is
 # /share/<volume>/cubpxe, so its parent is the volume this box actually exports
-# from. A NAS whose volume is not named HDA_DATA then reports its own free space
+# from. A NAS whose volume is not named <BACKUP_VOLUME> then reports its own free space
 # instead of a bogus "No such file or directory".
 df -h "${BACKUP_CUBOX_DIR%/*}" | tail -1
 free 2>/dev/null | head -2
@@ -320,7 +320,7 @@ BACKUP_CUBOX_DIR="$1"; TFTP_SHARE="$2"; TFTP_SUBFOLDER="$3"
 # that wrong is silent, which is why the guard below reports rather than exits 0.
 #
 # The volume is BACKUP_CUBOX_DIR's parent rather than a literal, so a NAS whose
-# volume is not named HDA_DATA works. That assumes cubpxe sits directly under the
+# volume is not named <BACKUP_VOLUME> works. That assumes cubpxe sits directly under the
 # share root, which is the layout .env.example describes; a deeper nesting would
 # need the volume named in .env separately.
 BACKUP_SHARE="${BACKUP_CUBOX_DIR%/*}"

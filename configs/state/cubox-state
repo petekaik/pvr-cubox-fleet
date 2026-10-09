@@ -287,7 +287,7 @@ save_etc() {
     #
     #     cp /etc/fstab /tmp/fstab.bak
     #     mkdir -p /tmp/fstabtest
-    #     echo '192.0.2.50:/share/CACHEDEV1_DATA/Programs/pvr/media/recordings /tmp/fstabtest nfs vers=3,tcp,ro,nolock,noauto,x-systemd.automount 0 0' >> /etc/fstab
+    #     echo '192.0.2.50:/share/<STORAGE_VOLUME>/Programs/pvr/media/recordings /tmp/fstabtest nfs vers=3,tcp,ro,nolock,noauto,x-systemd.automount 0 0' >> /etc/fstab
     #     systemctl daemon-reload
     #     systemctl list-units --type=automount | grep fstabtest   # unit must exist
     #     ls /tmp/fstabtest | head                                 # proves it MOUNTS

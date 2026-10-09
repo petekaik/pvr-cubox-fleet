@@ -145,7 +145,7 @@ mkimage -A arm -O linux -T script -C none -n "CuBox network boot" \
 Three things in the snippet above are load-bearing and each fails silently if
 changed: the **bare filenames** (a path makes opentftpd miss the file), the
 **short export path form** `/cubpxe/nfsroot` rather than
-`/share/HDA_DATA/cubpxe/nfsroot` (the real form resolves only under NFSv2, so
+`/share/<BACKUP_VOLUME>/cubpxe/nfsroot` (the real form resolves only under NFSv2, so
 under `vers=3` it mounts the export *root* — docs/08 item 20), and **`ro`**
 because writability comes from tmpfs, never from the root mount.
 
@@ -207,7 +207,7 @@ latter does not survive a QTS restart.
 
 ```bash
 # Where the boot files land, and why the names in boot.scr are bare:
-#   /share/HDA_DATA/Public/cubpxe-boot/   <- the TFTP share
+#   /share/<BACKUP_VOLUME>/Public/cubpxe-boot/   <- the TFTP share
 #   ├── zImage
 #   ├── initrd.img
 #   └── imx6q-cubox-i.dtb

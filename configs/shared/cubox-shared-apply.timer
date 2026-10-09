@@ -22,7 +22,7 @@ Description=Converge this box onto the fleet's current shared layer generation
 # found the layer unavailable, and to pick up whatever changed since.
 #
 # OnUnitActiveSec=15min matches the state-save timer. The monitor's
-# shared_applied_lag_min (green 20, amber 40 -- the monitor is ~/projects/sentinel;
+# shared_applied_lag_min (green 20, amber 40 -- the monitor is <MONITOR_REPO>;
 # nothing on the fleet depends on it, item 90) is one tick and two, but read what it
 # grades before reading it as a box's staleness: it is the age of THIS LAYER'S
 # `current` pointer on Backup-NAS's clock, i.e. how long ago the fleet's generation

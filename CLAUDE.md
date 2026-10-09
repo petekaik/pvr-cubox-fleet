@@ -234,7 +234,7 @@ pvr-cubox-fleet/
 │   │   └── monitor_id.pub             # the monitor's ssh key (PUBLIC half); installed
 │   │                                  #   alongside mac_id.pub by provision-rootfs.sh.
 │   │                                  #   T1 content: the monitor lives at
-│   │                                  #   ~/projects/sentinel, but the FLEET owns what
+│   │                                  #   <MONITOR_REPO>, but the FLEET owns what
 │   │                                  #   it authorises, so the key stays here
 │   ├── state/                         # per-device persistence machinery (baked into rootfs)
 │   │   ├── cubox-state
@@ -293,7 +293,7 @@ pvr-cubox-fleet/
 ```
 
 **The monitoring platform is NOT in this repo.** As of 2026-10-06 it lives at
-`~/projects/sentinel` — its own project, its own git repo, its own host. It had
+`<MONITOR_REPO>` — its own project, its own git repo, its own host. It had
 already outgrown this one: four targets (`cubox` 11 checks, `storage` 7, `backup`
 3, `fleet` 2), deployed by its own script onto Storage-NAS, with its own test
 suite — none of this repo's four tiers, and its roadmap covers Unifi gear and home
@@ -334,7 +334,7 @@ depend on the monitor repo** (item 90).
 
 3. **Per-device state isolation.** The shared rootfs is read-only and the
    writable paths are tmpfs, so anything that must survive a reboot lives in
-   `/share/HDA_DATA/cubpxe/state/cubox-N/`, restored at boot and saved back
+   `/share/<BACKUP_VOLUME>/cubpxe/state/cubox-N/`, restored at boot and saved back
    periodically by `configs/state/cubox-state`. That covers `/etc` identity,
    SSH host keys, `/etc/fstab`, and the transcode worker's own state (its strike
    ledger, pass record and queue position). `/var/lib/jellyfin` used to be the
@@ -418,7 +418,7 @@ python3 -c "import yaml; yaml.safe_load(open('configs/jellyfin-docker-compose.ym
 ./scripts/test-verify-transcode.sh # 05's transcode decision block -- the fleet's gate
 ./scripts/test-transcode-verify.sh # 11's conservation identity (also .py)
 # test-shared-apply.sh is the seventh and is CuBox-only: scp it to a box and run it
-# there. The monitor's suite went with the monitor: ~/projects/sentinel/test.sh
+# there. The monitor's suite went with the monitor: <MONITOR_REPO>/test.sh
 
 # Fleet rollout (T2). --status and --diff read only; --diff is the gate that
 # --activate runs first, and it is the only check that spans BOTH boxes' state.
@@ -482,6 +482,15 @@ ssh cubox-1 'chmod +x /build/09-vpu-bench.sh && /build/09-vpu-bench.sh'
 
 ## External Services and Credentials
 
+Site values — LAN addresses, NAS export paths, account names, local checkout
+locations — are **parameters of a deployment, not part of the design**, and this
+repository is published. They live in a gitignored `.env`; `.env.example` holds
+the generic form of every key. **If you find yourself editing an address into a
+script, the `.env` mechanism has failed — say so rather than working around it**
+(README.md, "Notes for a reader deploying this elsewhere"). These docs use the
+same placeholders: `192.0.2.x`, `/share/<BACKUP_VOLUME>`, `<MONITOR_REPO>`,
+`<GITHUB_USER>`.
+
 - Backup-NAS admin SSH key: the site's standard admin key, shared with Storage-NAS
 - VPU FFmpeg source: **`https://github.com/jellyfin/jellyfin-ffmpeg`** (canonical
   upstream, `FFMPEG_REPO` in `configs/rootfs/build-ffmpeg.sh`); the fork
@@ -498,7 +507,7 @@ ssh cubox-1 'chmod +x /build/09-vpu-bench.sh && /build/09-vpu-bench.sh'
 
 ## Related Projects
 
-- **sentinel**: the fleet monitor (`~/projects/sentinel/`) — health checks,
+- **sentinel**: the fleet monitor (`<MONITOR_REPO>/`) — health checks,
   the drift store and the dashboard. It watches this fleet and holds the
   private half of the keypair whose public half is `configs/rootfs/monitor_id.pub`.
   The dependency runs one way: the monitor may depend on the fleet, the fleet
@@ -549,7 +558,7 @@ When extending this plan:
    - Reboot the CuBoxes; per-device state survives in `state/cubox-N/`
 
 3. **Resetting a single CuBox**:
-   - `rm -rf /share/HDA_DATA/cubpxe/state/cubox-N`
+   - `rm -rf /share/<BACKUP_VOLUME>/cubpxe/state/cubox-N`
    - `./scripts/03-build-state.sh cubox-N <IP>`
    - Reboot device
    - What is lost is per-device identity (`/etc/hostname`, `/etc/network`, the
@@ -617,7 +626,7 @@ move; new items go straight into that file. Item 96 is the newest.
 **Paths inside those items are as-of-their-writing.** The monitor left this repo
 on 2026-10-06, so an item naming `configs/monitor/…`, `scripts/15-deploy-monitor.sh`
 or `scripts/test-monitor.sh` is describing history: those are now `app/…`,
-`deploy.sh` and `test.sh` under `~/projects/sentinel`.
+`deploy.sh` and `test.sh` under `<MONITOR_REPO>`.
 
 **They are not deleted and they are not optional.** Every `item N` citation in
 the repo, in `README.md` and in this file still resolves:

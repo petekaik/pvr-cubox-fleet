@@ -546,13 +546,13 @@ done
 # Backup-NAS should still reach a login prompt.
 #
 # PATH FORM: the base below is spelled the way `showmount -e` ADVERTISES the
-# export (/cubpxe), NOT as its real filesystem path (/share/HDA_DATA/cubpxe).
+# export (/cubpxe), NOT as its real filesystem path (/share/<BACKUP_VOLUME>/cubpxe).
 # That is not cosmetic. QTS's mountd resolves a requested path against its
 # export namespace, where the share lives at /cubpxe; given the real path it
 # fails to match and serves the EXPORT ROOT instead, with rc=0 and no error.
 # Measured on cubox-1 (6.1.0-50-armmp):
 #
-#     :/share/HDA_DATA/cubpxe/state/cubox-1  -> export root  (WRONG, rc=0)
+#     :/share/<BACKUP_VOLUME>/cubpxe/state/cubox-1  -> export root  (WRONG, rc=0)
 #     :/cubpxe/state/cubox-1                 -> etc var      (right)
 #
 # The boot's own nfsroot= uses the SHORT form too. scripts/04-flash-cubox.sh:175

@@ -196,10 +196,10 @@ scripts are right.
   `configs/rootfs/monitor_id.pub`. It is not published, so there is no link. The
   dependency runs one way: **the monitor may depend on the fleet; the fleet must
   not depend on the monitor.**
-- **[qnap-pvr](https://github.com/petekaik/qnap-pvr)** — the existing
+- **[qnap-pvr](https://github.com/<GITHUB_USER>/qnap-pvr)** — the existing
   TVH/postproc Docker stack on Storage-NAS. This fleet *reads* its recordings
   over NFS and does not modify them.
-- **[qnap-driver-builder](https://github.com/petekaik/qnap-driver-builder)** —
+- **[qnap-driver-builder](https://github.com/<GITHUB_USER>/qnap-driver-builder)** —
   builds the DVB kernel modules QTS's stock kernel omits, which is what makes the
   tuner on Storage-NAS work at all. NAS-side, and independent of this fleet.
 
@@ -207,7 +207,8 @@ scripts are right.
 
 - **The site values are the only thing you must change.** If you find yourself
   editing an address into a script, the `.env` mechanism has failed — say so
-  rather than working around it.
+  rather than working around it. The `<GITHUB_USER>` in the links above is one of
+  them: the handle is the operator's, not the design's.
 - **`configs/rootfs/monitor_id.pub` is a real public key** and is tracked on
   purpose. The matching private key is not in this repository and never should
   be.
