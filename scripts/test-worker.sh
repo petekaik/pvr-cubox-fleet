@@ -1226,94 +1226,43 @@ chk "executing worker.sh still runs main" \
 
 
 # ---------------------------------------------------------------------------
-# The FFmpeg path (docs/12 task 2). T2, and the ONLY place the binary's location
-# is configured -- there is no FF= in any config file.
+# The FFmpeg path (docs/12 task 2, reduced in task 8). T2, and the ONLY place the
+# binary's location is configured -- there is no FF= in any config file.
 #
-# Why a candidate list rather than a bare path: the path lives in the IMAGE (T1)
-# and this default lives in the WORKER (T2), and the two deploy on different
-# clocks. On the old image /usr/bin/ffmpeg is absent, so a bare rename would make
-# every job fail from the reboot until the T2 timer converged (6-15 min per boot,
-# every boot). The fallback makes the ordering stop mattering.
+# This section graded a TWO-candidate list for exactly one release. Why it was
+# worth that then: the path lives in the IMAGE (T1) and this default lives in the
+# WORKER (T2), and the two deploy on different clocks -- on the old image
+# /usr/bin/ffmpeg is absent, so a bare rename would have made every job fail from
+# the reboot until the T2 timer converged (6-15 min per boot, every boot). Every
+# box has booted the new image now, so that window is closed and the fallback is
+# deleted. A second candidate can only make the fleet run the wrong binary.
 #
-# Extraction-verbatim (item 84): the function is graded as SHIPPED, and the
-# control arm breaks that same shipped text rather than trusting that it can fail
-# (item 45).
+# Extraction-verbatim (item 84): the SHIPPED default is read out of the file and
+# asserted, rather than retyped here -- a retyping agrees with any bug in the code
+# it checks (item 58).
+#
+# BOTH lines are graded, and each by name. The previous version graded only FF,
+# and the note that recorded why is worth keeping: it passed a mutant that removed
+# FFPROBE's fallback because it only ever looked at FF. The worker calls both;
+# one graded line is half a guard.
 # ---------------------------------------------------------------------------
-FFPAIR="$(awk '/^_ff_pair\(\) \{/,/^\}/' "$WORKER" 2>/dev/null)"
 SD="$(awk '/^set_defaults\(\) \{/,/^\}/' "$WORKER" 2>/dev/null)"
 
-# BOTH lines are graded, and each is graded by RESOLUTION rather than by text.
-#
-# Two rounds of measurement got this here. The first version grepped set_defaults
-# for the substring `_ff_pair` and passed against every mutant, including one that
-# dropped the fallback argument and one that called a renamed function -- a
-# substring match cannot see either (and a retyping would be no better, item 58).
-# The second version graded the shipped expression resolved against a controlled
-# filesystem, which caught both of those -- and still passed a mutant that removed
-# FFPROBE's fallback, because it only ever looked at FF. The worker calls both;
-# one graded line is half a guard.
-i=0
-for re in 'FF="\${FF:-[^}]*}"' 'FFPROBE="\${FFPROBE:-[^}]*}"'; do
-    i=$((i+1))
-    expr="$(printf '%s\n' "$SD" | grep -o "$re" | head -1)"
-    if [ -z "$FFPAIR" ] || [ -z "$expr" ]; then
-        bad "FF[$i]: no _ff_pair and/or no candidate expression in worker.sh"
-        continue
-    fi
-    # Everything below is derived FROM the shipped line -- the variable it assigns
-    # and the two candidates it passes -- so it holds for both lines and keeps
-    # holding if either's paths change. Hardcoding 'FF' and the ffmpeg paths made
-    # the second line resolve nothing and its control vacuous, which is how this
-    # was found rather than argued about.
-    vn="${expr%%=*}"
-    pair="$(printf '%s\n' "$expr" | sed 's/.*_ff_pair //; s/)}"$//')"
-    prim="${pair%% *}"; fall="${pair#* }"
-    if [ "$prim" = "$pair" ] || [ -z "$fall" ]; then
-        bad "FF[$i]: could not read two candidates from the shipped line: $expr"
-        continue
-    fi
-    pn="$(basename "$prim")"; fn="$(basename "$fall")"
-    d="$T/ffpair$i"; rm -rf "$d"; mkdir -p "$d/new" "$d/old"
-    : > "$d/new/$pn"; chmod +x "$d/new/$pn"
-    : > "$d/old/$fn"; chmod +x "$d/old/$fn"
-
-    # Run the SHIPPED expression with its two candidates redirected into the scratch
-    # tree, so the arms control which of them exist. Expected stderr is discarded.
-    resolve() (
-        eval "$FFPAIR"; unset "$vn"
-        eval "$(printf '%s\n' "$1" | sed \
-            -e "s|$prim|$2/new/$pn|" -e "s|$fall|$2/old/$fn|")" 2>/dev/null
-        printf '%s\n' "${!vn}"
-    )
-
-    chk "FF[$i]: the packaging path present -> it wins" \
-        "$(resolve "$expr" "$d")" "$d/new/$pn"
-    rm -f "$d/new/$pn"
-    chk "FF[$i]: absent on an old image -> the fallback wins" \
-        "$(resolve "$expr" "$d")" "$d/old/$fn"
-    rm -f "$d/old/$fn"
-    chk "FF[$i]: neither present -> the fallback NAME is what gets reported" \
-        "$(resolve "$expr" "$d")" "$d/old/$fn"
-
-    # Can this go red? Drop the fallback argument and require the old-image arm to
-    # have nothing left to resolve. A suite that cannot fail its own subject is item
-    # 45's shape, and this is the mutant that defeated the first attempt.
-    #
-    # The sed keeps the `)` closing the command substitution. Stripping it too gives
-    # `"${FF:-$(_ff_pair x}"` -- a PARSE error, which goes red for a reason that has
-    # nothing to do with the fallback, i.e. a vacuous control that looks green
-    # (item 95: a diagnostic's own failure misread as the finding).
-    noca="$(printf '%s\n' "$expr" | sed "s| $fall)}|)}|")"
-    if [ "$noca" = "$expr" ]; then
-        bad "FF[$i] control: could not strip the fallback -- control is vacuous"
-    else
-        # One argument, so the call trips set -u on $2 or yields the empty string.
-        # Both are the point: the fallback ARGUMENT is what makes the old-image arm
-        # resolve anything.
-        chk "FF[$i] control: without its fallback argument the old-image arm has nothing to resolve" \
-            "$(resolve "$noca" "$d")" ""
-    fi
-done
+if printf '%s\n' "$SD" | grep -qE '^ *FF="\$\{FF:-/usr/bin/ffmpeg\}"'; then
+    ok "FF defaults to /usr/bin/ffmpeg, alone"
+else
+    bad "FF does not default to a bare /usr/bin/ffmpeg -- a fallback is still in play"
+fi
+if printf '%s\n' "$SD" | grep -qE '^ *FFPROBE="\$\{FFPROBE:-/usr/bin/ffprobe\}"'; then
+    ok "FFPROBE defaults to /usr/bin/ffprobe, alone"
+else
+    bad "FFPROBE does not default to a bare /usr/bin/ffprobe -- a fallback is still in play"
+fi
+if grep -q 'jellyfin-ffmpeg-v4l2' "$WORKER"; then
+    bad "worker.sh still names the retired private prefix"
+else
+    ok "worker.sh names no retired ffmpeg prefix"
+fi
 
 # An explicit FF= (environment or per-device config) must still WIN. The operator
 # escape hatch cannot be re-taken by the code that supplies the default.
