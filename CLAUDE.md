@@ -407,7 +407,7 @@ for f in scripts/*.sh; do bash -n "$f" || echo "FAIL: $f"; done
 # Validate YAML
 python3 -c "import yaml; yaml.safe_load(open('configs/jellyfin-docker-compose.yml'))"
 
-# Offline suites. None touches the fleet. Run ALL SIX before publishing anything.
+# Offline suites. None touches the fleet. Run ALL SEVEN before publishing anything.
 # This list named four until 2026-10-06, and the two it omitted were the gates on the
 # verification tooling itself -- a pre-publish ritual that skips the mutation proof of
 # a gate is items 45/56's shape.
@@ -417,7 +417,9 @@ python3 -c "import yaml; yaml.safe_load(open('configs/jellyfin-docker-compose.ym
 ./scripts/test-flash-postmortem.sh # 04's failure classifier (no card, no flasher)
 ./scripts/test-verify-transcode.sh # 05's transcode decision block -- the fleet's gate
 ./scripts/test-transcode-verify.sh # 11's conservation identity (also .py)
-# test-shared-apply.sh is the seventh and is CuBox-only: scp it to a box and run it
+./scripts/test-secretscan-allow.sh # the .secretscan-allow entries; skips if the
+                                   #   scanner is not installed (SECRETSCAN= to point)
+# test-shared-apply.sh is the eighth and is CuBox-only: scp it to a box and run it
 # there. The monitor's suite went with the monitor: <MONITOR_REPO>/test.sh
 
 # Fleet rollout (T2). --status and --diff read only; --diff is the gate that
@@ -490,6 +492,17 @@ script, the `.env` mechanism has failed — say so rather than working around it
 (README.md, "Notes for a reader deploying this elsewhere"). These docs use the
 same placeholders: `192.0.2.x`, `/share/<BACKUP_VOLUME>`, `<MONITOR_REPO>`,
 `<GITHUB_USER>`.
+
+Two of those placeholders cannot appear in shell code — `<` and `>` are
+redirection operators — so the two executable fixtures use synthetic volume
+names instead. The pre-commit scanner (`~/.local/bin/check-secrets.sh`, the
+operator's global tooling, installed as a hook in `.git/hooks/pre-commit`) cannot
+tell those, or the fleet's own fixed mount points, from a real one, so the repo
+declares its own design paths in a committed `.secretscan-allow`: one ERE per
+line, matched against the SOFT half of the scan only. HARD findings and the
+ENVFILE/KEYFILE checks are never allowlisted, and
+`scripts/test-secretscan-allow.sh` proves it. Never put a credential in that
+list, and never an entry broader than one mount point or one file.
 
 - Backup-NAS admin SSH key: the site's standard admin key, shared with Storage-NAS
 - VPU FFmpeg source: **`https://github.com/jellyfin/jellyfin-ffmpeg`** (canonical

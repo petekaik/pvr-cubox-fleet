@@ -5,7 +5,7 @@
 #   - CuBox booted via PXE with NFS root from Backup-NAS
 #   - Docker installed (apt install docker.io during rootfs build)
 #   - macvlan_lan (or ipvlan_lan) network created
-#   - /mnt/celeron-recordings NFS-mounted from Storage-NAS (.52)
+#   - /mnt/<nas>-recordings NFS-mounted from Storage-NAS
 #
 # Start:
 #   ssh root@192.0.2.66
