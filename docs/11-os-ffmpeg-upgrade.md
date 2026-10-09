@@ -376,6 +376,23 @@ proven independently — cubox-2, a real 1800 s source, `verify: ok … duration
 source`, 5499 s wall — and the source sits at 2 of `MAX_ATTEMPTS=3`, so the next normal pass
 that selects it settles it end-to-end with nothing done by hand.
 
+**Second full-length publish, 2026-10-09T19:05:06Z.** cubox-2,
+`Futurama_-_Tohtori-Zoidberg-syö.ts` (844 MiB, 1800 s): `verify: ok -- 1023.8 MiB, duration
+1000/1000 of source, audio=1`, **5545 s wall** = 0.325×, against the 0.327× `docs/08` item 49
+measured on 7.1. The whole job ran on `n9.0.2` — the box booted 17:32:19–17:32:49Z and the job
+started 17:32:42Z — and `/etc/cubox-transcode/worker.sh` on that box is T2 generation **0010**,
+md5 `7ec458cb…`, carrying `-max_interleave_delta 1` as an output option at `:979`.
+
+This source is the better specimen of the two, and the reason is worth writing down: the three
+`sweeping stale temp` lines for it are **operator reboots, not job failures**. The parts
+(542113840 B at 15:32:39Z, 18612272 B at 17:29:11Z, 22806576 B at 17:32:37Z) were swept by the
+next pass start after this session's own `systemctl reboot`/`stop` at 15:31:24, 17:06:05 and
+17:31:25Z — and the strike ledger was never touched (`skiplist` mtime still 2026-09-25 22:00),
+so nothing failed and nothing was ever graded. The run that published is the first
+*undisturbed* one. A `sweeping stale temp` with no `FAILED` line above it is a killed job, not
+a failed one; only the ledger and the `failed/` directory separate the two, and after a reboot
+the volatile journal cannot help at all.
+
 ### 3. `09-vpu-bench.sh` — **flat**
 
 Not a performance claim, and **not a like-for-like number**: item 41 measured a different
