@@ -483,7 +483,7 @@ EOF
 - Produces: tarball `cubox-rootfs-trixie-armhf.tar.gz`; an image whose `/usr/bin/ffmpeg` is
   FFmpeg 9; a boot-artifact backup at `<share>/Public/cubpxe-boot-backup/`.
 
-- [ ] **Step 1: Bump the suite in `01`**
+- [x] **Step 1: Bump the suite in `01`**
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
@@ -511,7 +511,7 @@ helper means debootstrap runs amd64-on-arm64 with qemu-arm-static emulating armh
 that; the nested emulation dies partway through debootstrap's second stage with no error
 message at all.
 
-- [ ] **Step 2: Rename the tarball everywhere else**
+- [x] **Step 2: Rename the tarball everywhere else**
 
 ```bash
 for f in scripts/02-prepare-pxe.sh scripts/08-publish-rootfs.sh scripts/verify-built-rootfs.sh; do
@@ -520,7 +520,7 @@ done
 grep -rn 'bookworm-armhf' --include='*.sh' . || echo "clean (docs/09 is a transcript and exempt)"
 ```
 
-- [ ] **Step 3: Repoint the FFmpeg build at mainline 9 and the packaging locations**
+- [x] **Step 3: Repoint the FFmpeg build at mainline 9 and the packaging locations**
 
 `configs/rootfs/build-ffmpeg.sh` keeps its job; four things about it change.
 
@@ -578,7 +578,7 @@ a 1 GHz Cortex-A9. `--enable-libdrm` stays: the m2m path uses it for buffer allo
 shrink to match: `build-essential pkg-config ca-certificates git libdrm-dev`. Trim the rest
 only after confirming no other reference in the script names one.
 
-- [ ] **Step 4: Make provisioning stop pretending the old name exists**
+- [x] **Step 4: Make provisioning stop pretending the old name exists**
 
 The `jellyfin-ffmpeg7` purge block (~lines 660-700) and the comments around it (~539) are
 built on the premise that a *second*, dangerously similarly-named path
@@ -606,7 +606,7 @@ Also add `git` and `libdrm-dev`/`pkg-config`/`build-essential` to the apt instal
 if `build-ffmpeg.sh` runs in this same chroot — check which path actually drives the build
 and put them where the build is, not in both.
 
-- [ ] **Step 5: Keep `06` — it is the emulated FFmpeg step, and it keeps its name**
+- [x] **Step 5: Keep `06` — it is the emulated FFmpeg step, and it keeps its name**
 
 `scripts/06-build-jellyfin.sh` was going to be deleted because it had nothing left to do.
 It has something to do again: step 2 is the FFmpeg build, and this task repoints it.
@@ -622,7 +622,7 @@ repo cites `06` by number, and `06`'s step numbering is load-bearing for diagnos
 - the header comment's claim that it installs a Jellyfin server goes (it has not since
   2026-09-25).
 
-- [ ] **Step 6: Update the native path's gates**
+- [x] **Step 6: Update the native path's gates**
 
 `configs/rootfs/native-build-worker.sh:775` asserts
 `test -x /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg || die "VPU FFmpeg missing"`. Change to:
@@ -653,7 +653,7 @@ This is the path whose whole justification was *building FFmpeg in tens of minut
 of hours under emulation* — so it is back in service and is the **preferred** build route
 (`CLAUDE.md`: native preferred, emulated fallback).
 
-- [ ] **Step 7: Add the boot-artifact backup to `02`'s `setup` mode**
+- [x] **Step 7: Add the boot-artifact backup to `02`'s `setup` mode**
 
 The spec's rollback gap: `02` `cp`s onto `$TFTP_ROOT` **in place** and leaves no backup, so
 "swap `nfsroot.old` back and reboot" would pair the old rootfs with the **new** kernel.
@@ -683,7 +683,7 @@ immediately **before** the three `cp` lines that write `zImage`, `initrd.img` an
     fi
 ```
 
-- [ ] **Step 8: Test the backup step — and prove it can be skipped**
+- [x] **Step 8: Test the backup step — and prove it can be skipped**
 
 The step is inside a heredoc, so it cannot be sourced. Extract it (item 84: never retype the
 code you are checking) and drive it against a scratch tree.
@@ -731,7 +731,7 @@ fi
 `$REPO` is already defined by the suite. Add `B02` to the env-override header comment the
 same way `B03` is documented there.
 
-- [ ] **Step 9: Run the offline suites touched by this task**
+- [x] **Step 9: Run the offline suites touched by this task**
 
 ```bash
 for f in scripts/*.sh; do bash -n "$f" || echo "FAIL: $f"; done
@@ -742,7 +742,7 @@ for f in scripts/*.sh; do bash -n "$f" || echo "FAIL: $f"; done
 Expected: all clean, non-zero exit on any failure. (`test-state-build.sh` now reports its
 previous total + 4.)
 
-- [ ] **Step 10: Build — native (preferred), and stop at the build gate**
+- [x] **Step 10: Build — native (preferred), and stop at the build gate**
 
 Native, because FFmpeg is being compiled and the whole point of that path is tens of minutes
 on the device instead of hours under emulation:
@@ -777,7 +777,7 @@ A failure at 1 is Task 1's fallback: re-read the spec before continuing. A failu
 the packaging-location decision being wrong, and is the one thing that would put the RPATH
 back.
 
-- [ ] **Step 11: Commit**
+- [x] **Step 11: Commit**
 
 ```bash
 git add scripts/01-build-rootfs.sh scripts/02-prepare-pxe.sh scripts/08-publish-rootfs.sh \
@@ -834,7 +834,7 @@ EOF
 - Produces: a `05` check that distinguishes "the binary is missing", "the binary does not
   run", and "the binary runs but has no VPU encoder" — three separate failures.
 
-- [ ] **Step 1: Point `05`'s check at the new path, and delete the RPATH story**
+- [x] **Step 1: Point `05`'s check at the new path, and delete the RPATH story**
 
 The block already gets the three-valued structure right (rc=255 → "could not ask"; rc≠0 →
 "does not RUN … NOT a missing encoder"; else the two encoder greps). Keep that shape
@@ -861,7 +861,7 @@ above the path (~1247-1257) the same way: it currently explains that "the binary
 `--enable-shared` into a directory nothing puts on the loader path", which is the old
 install's problem and is no longer true.
 
-- [ ] **Step 2: Replace the deleted RPATH advice with the measurement it only recommended**
+- [x] **Step 2: Replace the deleted RPATH advice with the measurement it only recommended**
 
 The RPATH block being removed told the reader to go run `readelf`. Put `ldd` in its place,
 so the failing branch reports the cause instead of naming a tool to look for it — and put it
@@ -895,7 +895,7 @@ started". Add it to the **running** branch, before the encoder greps:
             fi
 ```
 
-- [ ] **Step 3: Extract-and-drive the `05` check**
+- [x] **Step 3: Extract-and-drive the `05` check**
 
 The transcode decision block is graded today (that is what this suite extracts, into
 `$VERIFY`). Extend it so it also asserts the **FFmpeg block** names the path the image ships
@@ -935,7 +935,7 @@ done
 FAILS=$((FAILS + _ffbad))
 ```
 
-- [ ] **Step 4: Run the suite and prove the guard can fail**
+- [x] **Step 4: Run the suite and prove the guard can fail**
 
 ```bash
 ./scripts/test-verify-transcode.sh
@@ -945,7 +945,7 @@ git checkout scripts/05-verify-boot.sh
 ./scripts/test-verify-transcode.sh   # PASS
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add scripts/05-verify-boot.sh scripts/test-verify-transcode.sh
@@ -994,7 +994,7 @@ about the *server*, which nothing revives.
 - Produces: a repo where every `item N` citation resolves and no live instruction names a
   deleted file.
 
-- [ ] **Step 1: Find every reference before deleting anything**
+- [x] **Step 1: Find every reference before deleting anything**
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
@@ -1007,14 +1007,14 @@ done
 Record the list. **`install-jellyfin.sh` is cited by `docs/08` item 30** — that item must
 keep resolving, so its fact is inlined rather than left pointing at a file that is gone.
 
-- [ ] **Step 2: Delete**
+- [x] **Step 2: Delete**
 
 ```bash
 git rm docs/04-jellyfin-arm-config.md configs/rootfs/install-jellyfin.sh \
        configs/jellyfin-docker-compose.yml
 ```
 
-- [ ] **Step 3: Repair `docs/08` item 30 in place**
+- [x] **Step 3: Repair `docs/08` item 30 in place**
 
 Item 30 records that upstream dropped 32-bit ARM for the Jellyfin *server*, which is why
 installing it failed. That fact outlives the installer. Rewrite the sentence that cites the
@@ -1033,7 +1033,7 @@ FFmpeg.)*
 Do the same for any other item Step 1 shows naming a deleted file — the rule is that the
 **fact** survives, not the path.
 
-- [ ] **Step 4: Correct the reason, in the places that still state the old one**
+- [x] **Step 4: Correct the reason, in the places that still state the old one**
 
 `configs/rootfs/build-ffmpeg.sh`'s header says the Debian and Jellyfin *packages* lack
 `--enable-v4l2-m2m` and that this is why a custom build exists. That is precisely the
@@ -1049,7 +1049,7 @@ trixie. After Task 1 and Task 3 the honest reason is narrower and worth stating 
 # follow. Nothing here claims the package is broken; that claim was never measured.
 ```
 
-- [ ] **Step 5: Update the live documents**
+- [x] **Step 5: Update the live documents**
 
 - `CLAUDE.md`: drop `docs/04-jellyfin-arm-config.md` and `configs/jellyfin-docker-compose.yml`
   from the structure block; drop the `install-jellyfin.sh` row. **Key Constraint 2 stays** —
@@ -1065,7 +1065,7 @@ trixie. After Task 1 and Task 3 the honest reason is narrower and worth stating 
 IP row, `README.md`'s "the x86 Jellyfin that serves it", `docs/07`'s rationale. A blind
 `s/jellyfin//` deletes the fleet's own consumer from its documentation.
 
-- [ ] **Step 6: Confirm the spec still agrees with the plan**
+- [x] **Step 6: Confirm the spec still agrees with the plan**
 
 `docs/11-os-ffmpeg-upgrade.md` was amended at plan time, when decision 1 reversed — it now
 records the build, the packaging locations, and what giving up Debian's backports costs.
@@ -1082,7 +1082,7 @@ grep -c 'Debian.s own `ffmpeg` package\|installed from Debian' docs/11-os-ffmpeg
 The first grep must show the build decision and the boot-artifact filename; the second must
 print `0`.
 
-- [ ] **Step 7: Forward-notes in the transcripts, not rewrites**
+- [x] **Step 7: Forward-notes in the transcripts, not rewrites**
 
 `docs/08` and `docs/09` are transcripts of commands that were actually run; rewriting a path
 in them makes them false (the same rule that exempts them from the site-value sweep). Add
@@ -1095,7 +1095,7 @@ one line to the top of each:
 > record commands run against the old tree, including its prefix.
 ```
 
-- [ ] **Step 8: Prove nothing dangles**
+- [x] **Step 8: Prove nothing dangles**
 
 ```bash
 grep -rn 'item 30\|item 69\|item 71' --exclude-dir=.git . | head
@@ -1108,7 +1108,16 @@ echo "no DANGLING lines above = every citation resolves"
 for f in scripts/*.sh; do bash -n "$f" || echo "FAIL: $f"; done
 ```
 
-- [ ] **Step 9: Run every offline suite**
+**The citation loop has known false positives, and this is the count to expect.** Run
+2026-10-09 it printed nine DANGLING lines and zero real dangles: `item N` in this repo also
+names `CLAUDE.md`'s **Key Constraints** (`item 2`, `item 3` — e.g. docs/08's "item 3's
+silent-failure gate") and its **Important Notes** (`item 1` — docs/02, docs/05:340,
+docs/06:318), and docs/07's `item 1`/`item 4` are its own numbered list. docs/08 begins at
+item 6, so `^[1-5]\. ` can never match in it. Read the nine, confirm each names another
+list, and move on — a check whose "off" value is also "wrong list" cannot be graded alone
+(item 76).
+
+- [x] **Step 9: Run every offline suite**
 
 ```bash
 ./scripts/test-worker.sh && ./scripts/test-state-build.sh && ./scripts/test-fleet-rollout.sh \
@@ -1119,7 +1128,7 @@ for f in scripts/*.sh; do bash -n "$f" || echo "FAIL: $f"; done
 All must pass before committing — a deletion that broke a suite is exactly the kind of thing
 that lands silently.
 
-- [ ] **Step 10: Commit**
+- [x] **Step 10: Commit**
 
 ```bash
 git add -A
@@ -1179,14 +1188,14 @@ knowing which: `scripts/08-publish-rootfs.sh` (a publish gate — Task 3 step 6)
 that comment. It is a historical finding about a package this fleet never used, it stays
 accurate, and it is left alone.
 
-- [ ] **Step 1: Find them**
+- [x] **Step 1: Find them**
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
 grep -rn 'jellyfin-ffmpeg-v4l2' --include='*.sh' scripts/ configs/
 ```
 
-- [ ] **Step 2: Fix each default**
+- [x] **Step 2: Fix each default**
 
 Every one is the same edit — a `${VAR:-old}` default becomes the new path. Two shapes exist,
 and both must be caught (the second has no quotes and no braces, so a naive
@@ -1209,7 +1218,7 @@ override intact; only the default changes. The hits in `configs/rootfs/build-ffm
 `scripts/06-build-jellyfin.sh` are Task 3's business and should already be gone by now — if
 any remain, Task 3 is incomplete.
 
-- [ ] **Step 3: Prove it**
+- [x] **Step 3: Prove it**
 
 ```bash
 grep -rn 'jellyfin-ffmpeg-v4l2' --include='*.sh' scripts/ configs/ && echo "STILL PRESENT" || echo "clean"
@@ -1218,6 +1227,14 @@ for f in scripts/*.sh; do bash -n "$f" || echo "FAIL: $f"; done
 ```
 
 Expected: `clean`, no `FAIL`, suite passes.
+
+**What `clean` actually looks like, measured 2026-10-09.** The grep is **not** empty and
+should not be expected to be: it still matches **comments that cite the old prefix as
+history** — `06-build-jellyfin.sh:214` and `08-publish-rootfs.sh:149` (item 69's allow-list
+exception), `native-build-worker.sh:776`, `provision-rootfs.sh:540,685,718` — plus **Task 8's
+own `worker.sh:286-287`**, which must still name it because that is the fallback being
+deleted there. No *default* names it after this task. A grep that matches a comment and a
+live default identically cannot grade this on its own (item 76); read the eleven lines.
 
 **One consequence worth knowing before it surprises someone (item 89).** The suites are
 hermetic by design, but `test-worker.sh` is not symmetric between hosts, and this change moves
@@ -1230,7 +1247,7 @@ the box, which is where the fleet is — but it means the two hosts' counts stop
 and anyone holding "136 on the box" as a fixed number needs to know it moved. Record the new
 counts on both hosts in Task 7 step 4's evidence rather than assuming either.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add scripts/
@@ -1257,7 +1274,7 @@ EOF
 This is where the change becomes real. Nothing here is committable except the versions
 recorded at the end.
 
-- [ ] **Step 1: Activate T2 generation #1**
+- [x] **Step 1: Activate T2 generation #1**
 
 Run: `./scripts/16-fleet-rollout.sh --diff` (clean), then
 `./scripts/16-fleet-rollout.sh --activate`.
@@ -1274,7 +1291,7 @@ Expected on each box: `--showconf` reports `FF=/usr/lib/jellyfin-ffmpeg-v4l2/bin
 the *old* image, so the fallback is doing its job. That is the evidence that ordering no
 longer matters.
 
-- [ ] **Step 2: Deploy the rootfs and the boot files, both**
+- [x] **Step 2: Deploy the rootfs and the boot files, both**
 
 ```bash
 ./scripts/02-prepare-pxe.sh --deploy     # rootfs atomic swap -> nfsroot.old
@@ -1285,7 +1302,22 @@ Both are required and the reboot must come after both: `--deploy` alone pairs th
 with the **old** initramfs (item 22). Confirm on Backup-NAS that
 `<share>/Public/cubpxe-boot-backup/` now holds `zImage`, `initrd.img` and the DTB.
 
-- [ ] **Step 3: Reboot and verify**
+> **CORRECTED 2026-10-09, before it ran — running this step as written would have
+> destroyed the rollback.** `08-publish-rootfs.sh` already invokes BOTH modes: line 526 runs
+> `02-prepare-pxe.sh --deploy` and line 540 runs `02-prepare-pxe.sh` (guarded by
+> `DO_SETUP`, i.e. skipped only under `--no-setup`). Task 3 step 10 publishes with 08, so by
+> the time this step is reached the swap has happened once already — and 02's swap is
+> `rm -rf nfsroot.old; mv nfsroot nfsroot.old; mv nfsroot.new nfsroot`
+> (`02-prepare-pxe.sh:284-288`). A second `--deploy` therefore makes `nfsroot.old` the NEW
+> tree and the rollback target evaporates, silently, while everything looks correct — the
+> exact failure step 7 exists to catch, arrived at from the other side.
+>
+> **As executed:** `08-publish-rootfs.sh cubox-1` (no `--tar-only`, no `--no-setup`) is the
+> deploy, and this step is a **confirmation only** — that the TFTP root carries the new
+> kernel/initrd/DTB and that `cubpxe-boot-backup/` is populated with `zImage`, `initrd.img`
+> and the DTB. Nothing is invoked for this step beyond the read-only probes in step 7.
+
+- [x] **Step 3: Reboot and verify**
 
 ```bash
 for b in cubox-1 cubox-2; do ssh "$b" 'systemctl reboot' || true; done
@@ -1309,7 +1341,79 @@ done
 Expected: the old prefix is **absent** (Task 3's total scan), and the worker reports
 `/usr/bin/ffmpeg`.
 
-- [ ] **Step 4: Check the encoder by name, not by inference**
+> **MEASURED 2026-10-09 — 90/92, not 92/92, and the two reds are the WORKING TREE, not the
+> fleet.** Both boxes reported `[FAIL] worker.sh does NOT match the repo`. `05-verify-boot.sh`
+> hashes the Mac's **working tree** — `REPO_WORKER_MD5="$(md5_file "$SCRIPT_DIR/../configs/transcode/worker.sh")"`,
+> `05-verify-boot.sh:763` — and the working tree at that moment held **Task 8's uncommitted
+> `_ff_pair` deletion**, which by construction is not on either box yet. So the check was
+> reporting the edit in progress, correctly and by design.
+>
+> Settled by an md5 triple-match rather than by a re-run, because the re-run would only
+> re-report the same edit: working tree `48a3bb94a9c150a3c9a7dd4f5dd12651`, `HEAD`
+> `b7e8619d5d164e2c0d23c5a915e0e99e`, and **both boxes `b7e8619d…` — byte-identical to HEAD**.
+> Item 64's rule applies in reverse here: comparing a box against the *repo* proves the
+> *delivery*, so when the repo checkout is mid-edit the comparison measures the edit.
+>
+> The other 90 checks passed on both boxes, including the whole FFmpeg block against
+> `/usr/bin/ffmpeg` and the Task 4 loader check. **The clean 92/92 is re-run after Task 8
+> activates and the working tree is committed** — that run is the acceptance evidence; this
+> one is recorded so the number is not mistaken for a fleet fault later.
+>
+> Convergence confirmed independently on both boxes: `/usr/lib/jellyfin-ffmpeg-v4l2` is
+> **gone**, and `/etc/cubox-transcode/worker.sh --showconf` reports `FF /usr/bin/ffmpeg` and
+> `FFPROBE /usr/bin/ffprobe` — the first candidate, not the fallback.
+
+> **CLOSED 2026-10-09 — 92/92 on both boxes, and the run that produced it found a defect in
+> `05` itself.**
+>
+> Rebooted rather than merely re-run, because the two earlier reds were the working tree
+> (above) and one of them could only clear once the tree was *delivered*. Boots
+> `b82dce12`/`3d02b938`, `uptime -s` 17:31:54Z / 17:31:57Z; both workers came back `active` at
+> 17:32:32 — started by `cubox-shared-apply` **during boot**, not by the 10-minute timer,
+> which is the mechanism this layer was built on. Closing run, 17:34:02Z: **`rc=0`,
+> `Summary: 92/92 checks passed`, zero `[FAIL]` on both boxes.**
+>
+> The drift check — the one that reads the *Mac's working tree* against each box — is green
+> on both, `worker.sh matches the repo (md5 48a3bb94a9c150a3c9a7dd4f5dd12651)`, which is the
+> other half of the 90/92 diagnosis above: it was the edit in progress, and it cleared the
+> moment the edit and the delivered generation agreed.
+>
+> **What the run found on the way, and why it is recorded here rather than passed over.**
+> The VPU checkpoint — the check this whole project is judged on — read:
+>
+> ```
+>   [ ok ] CODA960 VPU initialized (recovered from the journal of this boot; the live dmesg buffer no longer holds it)
+>   [info] [   21.279476] coda 2040000.vpu: Firmware version: 3.1.1
+> ```
+>
+> on **both** boxes, ~60 s after a reboot, on a box whose `dmesg` holds the init line and
+> returns it in 544 ms. Repeated four times, same output. That sent this session hunting for a
+> log-eviction mechanism — the ring buffer, the volatile journal, the boot ordering — and the
+> mechanism was never the question: **the suffix was gated on `${from_journal:+…}` against a
+> variable initialised `local from_journal=0`.** `:+` tests for **unset or empty**, so `0` is
+> exactly as truthy as `1` and the sentence printed on every run, on every box, from the day
+> it was written. `bash -x` shows `from_journal=0` while it printed. The **verdict** was right
+> every time — the branch is chosen by the greps, not by this variable — which is why no
+> census, no count and no diff could see it. Only the message was wrong, and wrong in the
+> direction that reads as an alarm. **The two earlier notes in this project that read that
+> suffix as a signal were reading a constant**; `docs/08` item 40 is corrected in place.
+>
+> Fixed (`local from_journal=""`), and unlike the two `09`-side limitations this one is
+> **guarded rather than recorded**: `scripts/test-verify-transcode.sh` now extracts this span
+> from `05` (marker-bounded, never retyped — item 84) and drives both directions —
+> `dmesg-holds-it` (suffix must be **absent**: the regression case) and `journal-only` (suffix
+> must be **present**: item 40's genuine 19-hour ring-wrap, which a blanket deletion would
+> break) — with two `--mutate` rows, one of which restores the original `=0` verbatim and goes
+> red. `05` re-run after the fix: suffix gone, `92/92`, `rc=0`.
+>
+> Two observations that are **not** findings and are recorded so nobody re-derives them:
+> both boxes' early-boot kernel messages carry the syslog hostname `cubox-1` (the shared
+> image's `/etc/hostname` fallback, replaced by the state restore — the shared image must not
+> name a device, so this is cosmetic and left alone), and `09-vpu-bench.sh`'s two baked-in
+> default recordings are gone from the library (see step 6 — the defaults are left stale on
+> purpose, because hardcoding another path rots the same way).
+
+- [x] **Step 4: Check the encoder by name, not by inference**
 
 ```bash
 for b in cubox-1 cubox-2; do
@@ -1325,7 +1429,15 @@ Expected: `ffmpeg version 9.0.2`, the `h264_v4l2m2m` encoder line, `/dev/video*`
 module is `coda-vpu` and appears as `coda_vpu` in `lsmod`; plain `coda` is the unrelated
 Coda *filesystem*.
 
-- [ ] **Step 5: One real full-length transcode — and specifically an old deadlock source**
+> **MEASURED 2026-10-09 — all four, on both boxes.** `ffmpeg version n9.0.2`; the encoder
+> table carries `h264_v4l2m2m` (and `h263`/`hevc`/`mpeg4`/`vp8_m2m`); `/dev/video0`–`/dev/video12`
+> present; `coda_vpu` loaded with `v4l2_mem2mem` above it and the kernel saying
+> `coda 2040000.vpu: coda-video-encoder registered as video2` / `coda-video-decoder registered
+> as video3` at ~21 s. The module count is itself a small reading: cubox-2 showed
+> `coda_vpu 98304 1` (one holder — it was mid-job) against cubox-1's `0` (worker stopped for
+> step 5), so the refcount is a live indicator of which box has the VPU open.
+
+- [x] **Step 5: One real full-length transcode — and specifically an old deadlock source**
 
 This is the acceptance step that matters most, and it is not a formality. `-max_interleave_delta
 1` is a workaround for the **FFmpeg 7.1** encoder's drain behaviour, and item 98's
@@ -1351,7 +1463,105 @@ Then grade the pass:
 
 Expected: `13 of 13 done pairs` / `[ ok ]` / `Coverage is complete.`
 
-- [ ] **Step 6: Re-measure the VPU, ~15 min per box**
+> **CORRECTED 2026-10-09, from the run — the two commands above cannot work, and the
+> failure names the wrong cause.** `11-transcode-verify.sh` takes *every* positional as a
+> cubox-id and appends one row per id to its `$T/params` table (`11-transcode-verify.sh:598`).
+> Passing `cubox-1` twice therefore puts **two rows with the same id** in that table, and the
+> Shard loop's reachability read is
+> `awk -F'|' -v i="$id" '$1 == i { print $9 }'` (`:654`) — which returns `1\n1`, so the string
+> test `[ "$reach" = "1" ]` at `:658` is false for **every** box and each one is skipped by a
+> bare `continue`, before the walk is ever attempted. The script then reports
+>
+> ```
+> [FAIL] no box could be walked -- the source listing is unavailable on every one
+> ```
+>
+> and exits 2 — blaming the source listing and the network for a **duplicate argument**.
+> Measured three ways on the same tree the same minute: `11 cubox-1 cubox-1` → that FAIL;
+> `11 cubox-1` → the walk runs and grades cubox-1 alone, but reports `GAP 2` because the
+> shard tiling needs *both* boxes' `TOTAL`; `11` (no device arguments, which defaults to
+> `cubox-1 cubox-2`, `:339`) → `[ ok ]`, `GAP 0`, `Coverage is complete.`
+>
+> **As executed:** `./scripts/11-transcode-verify.sh` with **no device arguments**, once.
+>
+> The expected string is also off by its key. The grader's own audio line reads
+> `11 of 11 done pairs` on a tree holding **13 sources of which 11 are done** — the plan's
+> `13 of 13 done pairs` reads the source count onto the pair count. What this step actually
+> asserts is that every **done** pair is verified and no source is orphaned, and that is
+> exactly what the two lines report: `audio stream counts compared on cubox-1 for 11 of 11
+> done pairs` and `accounted 13 of 13 source(s), all in exactly one bucket`. Both green; 0
+> orphaned sources. (The `orphan 25` figure is the expected one — the x86 pool writes into
+> the same output tree, which the grader says in its own heading.)
+>
+> Left alone deliberately: the duplicate-id trap is a robustness defect in `11`, not a
+> property of this upgrade, and it is **not** in scope here — recorded so the next reader
+> does not spend this hour. It deserves its own change (`11` should reject a repeated id, or
+> the reach read should take the *last* match rather than all of them).
+
+> **MEASURED 2026-10-09 — the option is STILL REQUIRED on FFmpeg 9, and the deadlock is the
+> same one.** Both arms ran the shipped argv against the item-98 source
+> (`Dinofarmi-(S)/Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts`, duration 595.250644 s,
+> bit_rate 4919983, derived BR 5903k), sequentially on cubox-1 with its worker stopped. The
+> only variable between them is the option (`/build/ff9-arm.sh`):
+>
+> | Arm | argv | result |
+> |---|---|---|
+> | A | the shipped argv, **with** `-max_interleave_delta 1` | `rc=0`, wall **2222 s**, **595.120 s** artifact, 449893906 B, **frame 14828**, maxrss 94176 KiB |
+> | B | identical **without** the option | `rc=137`, 4194352 B, **no moov**, duration `<none>` |
+>
+> A's frame count is **14828** — the same number item 98 recorded for the full-source 7.1 run,
+> so the source is the same and the completion is the same shape. **The workaround carries
+> across the major version; it is not harmless-but-unnecessary, and it must not be removed.**
+>
+> B did not merely run slowly. It reached frame 169 of ~14875 and then spent **2334 of its
+> 2376 progress ticks frozen at that one frame** — about 19.5 minutes of the script's
+> 2700 s cap. The thread dump taken while it stood names item 98's mechanism exactly:
+>
+> ```
+> enc0:0:h264_v4l2m2m                      do_sys_poll        <- the encoder, blocked in poll
+> dec0:1:h264, av:h264:df0..df4, mux0:mp4,
+> enc0:1:aac, vf#0:0, af#0:1, ffmpeg       futex_wait_queue   <- every consumer, waiting on it
+> ```
+>
+> Arm B was killed at ~19.5 min rather than left for its cap: the freeze was established three
+> independent ways (a frozen frame counter, the encoder in `do_sys_poll`, every consumer
+> futex-blocked) and letting the watchdog expire would only have changed the *label* on the
+> kill. Recorded so the number is not read as a clean timeout.
+>
+> **One observation, deliberately not promoted to a finding.** B's onset is *earlier* than
+> item 98's — frame 169 at 8.7 s of content, against item 98's frame 977 — and the driver
+> printed its own notice immediately before the freeze:
+>
+> ```
+> [h264_v4l2m2m @ 0x13612b0] All capture buffers returned to userspace. Increase
+> num_capture_buffers to prevent device deadlock or dropped packets/frames.
+> ```
+>
+> `CAPTURE_BUFFERS` is 64 here, as shipped. Item 98 concluded the capture pool was *not* the
+> cause (64 and 128 froze at the same frame) — **on 7.1**. Whether 9 moved the onset, or
+> whether one run is simply one run, is not answerable from a single sample, and this plan's
+> own rule is that one source is not the library. Left open on purpose; the option is what
+> the gate asked about and the option is what was measured.
+>
+> **The gate's "published" half is NOT satisfied on the new binary, and this is the honest
+> state.** The source's published artifact (`/mnt/transcoded/Dinofarmi-(S)/…Dinof.mp4`) is
+> dated `Oct 9 12:05` — **before** the deploy — so it was produced by the 7.1 binary plus the
+> workaround, and it cannot stand as evidence for FFmpeg 9. Clearing it so the worker would
+> redo it was **not** done: moving a published artifact out of the served library is a change
+> to shared production state, and it was declined as unauthorised. Arm A above proves the
+> encoder path on the new binary; what remains unproven end-to-end is *that source* through
+> the worker's publish path, which a normal pass will settle the next time the source is
+> selected (it sits at 2 of `MAX_ATTEMPTS=3`, so `worker.sh:1339` still selects it).
+>
+> The worker's publish path on FFmpeg 9 is however **independently proven**, on cubox-2, on a
+> real 1800 s library source, during this same window:
+>
+> ```
+> 2026-10-09T17:04:24Z cubox-2   verify: ok -- 985.6 MiB, duration 1000/1000 of source, audio=1
+> 2026-10-09T17:04:24Z cubox-2   published /mnt/transcoded/Futurama/Futurama_-_Amy-piiloutuu-jäniks.mp4  (5499s wall)
+> ```
+
+- [x] **Step 6: Re-measure the VPU, ~15 min per box**
 
 ```bash
 scp scripts/09-vpu-bench.sh cubox-1:/build/ && ssh cubox-1 'chmod +x /build/09-vpu-bench.sh && /build/09-vpu-bench.sh'
@@ -1365,7 +1575,62 @@ Expected: **flat** versus the pre-upgrade numbers. No 32-bit-ARM NEON deinterlac
 any FFmpeg, so yadif remains C and stays ~58% of the cost (item 41); the gate proves no
 regression and chases no number, and no result here may be quoted as a performance claim.
 
-- [ ] **Step 7: Rehearse the rollback while the window is open**
+> **AS EXECUTED 2026-10-09 — the command above cannot run on this library, so the suite that
+> answers the fleet's question, `--deint`, was run alone.**
+>
+> 1. **Both baked-in default sources are gone.** `SRC`'s `Futurama_2026-09-17_16-55.ts` and
+>    `DSRC`'s whole `Elokuva_ 007 No Time to Die (16)/` directory no longer exist in the
+>    recordings tree, so the invocation as written exits 2 (`cannot read source`) before a
+>    single row runs. Overridden on both boxes to a real 1080i library recording,
+>    `Futurama_-_Bender-laukaistaan-va.ts` at `DSS=600` — same file, same offset, so the two
+>    arms are comparable.
+> 2. **`--matrix` cannot produce a reading and `--split` is half dead.** Both drive VPU
+>    *decode*, which hangs on library content (item 49 — reproduced here as `rc=137` with zero
+>    frames), and their x264 comparison rows now fail `Unrecognized option 'preset'` (`rc=8`)
+>    because **libx264 is not in the new build** — a deliberate consequence of the dead-weight
+>    drop described under "Why a custom build". Neither is a defect of this upgrade; both make
+>    `--deint` the only suite that answers anything.
+> 3. **The matrix block was crashing on the outcome it exists to report.** It died with
+>    `/build/09-vpu-bench.sh: line 139: ftot + : syntax error: operand expected` on the first
+>    stream killed by `$CAP`, because `frames()` printed **nothing** for a log carrying no
+>    frame count and `par()` sums it inside `$(( ))`. A killed stream is the *expected* result
+>    for the VPU-decode rows — the script's own prose says `rc=137` with no frames "IS the
+>    result, not a failed run" — so the suite crashed on the case it was written for.
+>    `frames()` now prints `0`. Verified by extracting the real function and driving it rather
+>    than retyping its pipeline (item 84): empty log → `0`, missing file → `0`, a real log →
+>    `750`, and `$((5 + $(frames empty)))` → `5` instead of a syntax error.
+>    **The stale defaults are left stale on purpose** — the alternative is hardcoding another
+>    library path that rots the same way, and both blocks already fail self-explainably (a
+>    guarded `exit 2`, and a `SKIP` that names `DSRC=`).
+> 4. **The fix is visible inside this run, one box either side of it.** The driver copies `09`
+>    to each box as that box's turn starts, so cubox-2 (17:06) ran the old copy and printed an
+>    empty frames column for E and F, while cubox-1 (17:17, after the edit) printed `frames=0`
+>    and the corrected prose. Not asserted — it is in the output.
+>
+> One arm per box, cubox-2 then cubox-1, **both workers stopped** (`/run/cubox-transcode.started`
+> set, so the stop is durable for the boot and the applier's deferred restart cannot fire
+> mid-measurement). **Verdict: flat.** Not a performance claim, and not a like-for-like figure
+> against item 41 — that measurement used a different recording, so a cross-run comparison is
+> formally void. The like-for-like readings are *within* this run:
+>
+> | row | cubox-2 | cubox-1 |
+> |---|---|---|
+> | A exact Jellyfin chain | 93.4 s, 0.32× | 92.9 s, 0.32× |
+> | B no yadif | 39.7 s | 37.4 s |
+> | C no scale | 92.5 s | 93.2 s |
+> | D no yadif, no scale | 37.7 s | 37.9 s |
+> | E VPU decode + filters | rc=137, frames=0 | rc=137, frames=0 |
+> | F VPU decode, no filters | rc=137, frames=0 | rc=137, frames=0 |
+> | G video copy + aac | 14.1 s, 2.13× | 14.1 s, 2.13× |
+>
+> - **yadif is still ~58% of the pass** (B against A: 57.5% and 59.7%) — exactly where item 41
+>   left it, and FFmpeg 9 has no 32-bit-ARM NEON deinterlace either, so nothing was expected to
+>   move and nothing did.
+> - **C ≈ A**: Jellyfin's scale filter is still a no-op at 1920×1080.
+> - **Item 49 is unchanged**: the VPU-decode rows hang at the 200 s cap with ~0 CPU-seconds
+>   burned, on 6.12 and FFmpeg 9 exactly as they did on 6.1 and 7.1.
+
+- [x] **Step 7: Rehearse the rollback while the window is open**
 
 ```bash
 ssh "$BACKUP_USER@$BACKUP_IP" 'ls -la <share>/Public/cubpxe/ ; ls -la <share>/Public/cubpxe-boot-backup/'
@@ -1376,7 +1641,28 @@ reboot. **Nothing in this plan should be considered shipped until that directory
 populated** — a rollback path that was never populated is the failure the backup step exists
 to prevent.
 
-- [ ] **Step 8: Record the outcome**
+> **MEASURED 2026-10-09 — populated, and the two trees are unambiguously distinguishable.**
+> `<BACKUP_CUBOX_DIR>` is `/share/<BACKUP_VOLUME>/cubpxe` itself (so the plan's
+> `<share>/Public/cubpxe/` is one directory too deep), and the boot backup is the *sibling*
+> `/share/<BACKUP_VOLUME>/Public/cubpxe-boot-backup/` holding `zImage`, `initrd.img` and
+> `imx6q-cubox-i.dtb`, all `Oct 4 21:50` — the pre-upgrade boot set, created once and never
+> refreshed, which is what makes it a rollback rather than a mirror.
+>
+> The rootfs pair, read off the NAS rather than inferred:
+>
+> | | `nfsroot` (live) | `nfsroot.old` (rollback) |
+> |---|---|---|
+> | `/etc/debian_version` | `13.7` | `12.15` |
+> | `/lib/modules` | `6.12.107+deb13-armmp` | `6.1.0-50-armmp` |
+> | `/usr/bin/ffmpeg` | present (331432 B) | **absent** |
+> | `/usr/lib/jellyfin-ffmpeg-v4l2` | **absent** | present |
+>
+> So the rollback target is the whole previous generation — OS, kernel, boot files and FFmpeg
+> together — and neither tree is a partial. This is the check step 2's correction exists to
+> protect: a second `--deploy` would have made `nfsroot.old` the new tree and this table would
+> read `13.7` on both sides.
+
+- [x] **Step 8: Record the outcome**
 
 Append a "Delivered" section to `docs/11-os-ffmpeg-upgrade.md`: the tag and commit hash
 actually built, `uname -r`, `ffmpeg -version`'s first line, the `05` result, the grader
@@ -1420,7 +1706,7 @@ Only after **every** box has booted the new image (Task 7 step 3 confirmed it).
 - Consumes: Task 2's `_ff_pair`, Task 7's convergence evidence.
 - Produces: a single-candidate default. The old prefix disappears from the repo entirely.
 
-- [ ] **Step 1: Replace the arms, then the code**
+- [x] **Step 1: Replace the arms, then the code**
 
 In `scripts/test-worker.sh`, replace the Task 2 block with:
 
@@ -1443,11 +1729,26 @@ fi
 
 Keep the `${FF:-...}` override guard from Task 2 — that one is permanent.
 
-- [ ] **Step 2: Run it, expect failure**
+> **As executed, 2026-10-09 — three deviations, all narrowings rather than widenings:**
+> (1) the extracted block is bound once as `SD="$(awk '/^set_defaults() {/,/^}/' "$WORKER")"`
+> and read twice, instead of an inline `awk` here and a second extraction below — one
+> extraction, two consumers. (2) **FFPROBE is graded too.** The block as drafted asserted only
+> `FF`, which is the very shape the Task 2 text above calls out in its own words ("one graded
+> line is half a guard" — the version that looked only at FF passed a mutant that removed
+> FFPROBE's fallback). Two named assertions, one per variable, both derived from the same
+> extraction. The `jellyfin-ffmpeg-v4l2` scan below is the third arm and goes red under the
+> step-4 mutation as well. (3) The step-4 mutation therefore reports **2 failed**, not 1.
+> Measured: before the `_ff_pair` deletion → `161 passed, 3 failed`; after → `164 passed, 0
+> failed`; under the mutation → `162 passed, 2 failed`; restored → `164 passed, 0 failed`.
+> The Mac's count moves from the 153 recorded at `test-worker.sh:350` to **164** — the box's
+> count must be re-measured after Task 7 boots the new image, because the artifact gates flip
+> direction on it (item 89: green names a host).
+
+- [x] **Step 2: Run it, expect failure**
 
 Run: `./scripts/test-worker.sh` → FAIL on both.
 
-- [ ] **Step 3: Delete the fallback**
+- [x] **Step 3: Delete the fallback**
 
 ```sh
     # The fleet's own FFmpeg, at the packaging location. No candidate list: one release
@@ -1461,7 +1762,7 @@ Run: `./scripts/test-worker.sh` → FAIL on both.
 
 Delete the `_ff_pair()` function and its comment.
 
-- [ ] **Step 4: Run it, expect pass; then mutation-prove it**
+- [x] **Step 4: Run it, expect pass; then mutation-prove it**
 
 ```bash
 ./scripts/test-worker.sh                     # PASS
@@ -1471,7 +1772,7 @@ sed -i '' 's|FF="${FF:-/usr/bin/ffmpeg}"|FF="${FF:-/usr/lib/jellyfin-ffmpeg-v4l2
 cp "$CLAUDE_JOB_DIR/tmp/w.bak" configs/transcode/worker.sh
 ```
 
-- [ ] **Step 5: Verify the whole repo is clean of the prefix, then ship**
+- [x] **Step 5: Verify the whole repo is clean of the prefix, then ship**
 
 ```bash
 grep -rn 'jellyfin-ffmpeg' --include='*.sh' --include='*.md' . --exclude-dir=.git \
@@ -1483,10 +1784,90 @@ for b in cubox-1 cubox-2; do ssh "$b" 'systemctl restart cubox-transcode'; done
 ./scripts/test-worker.sh
 ```
 
-Expected: `clean` (only the transcripts and the design doc may mention the prefix, and only
-to describe what was removed), a clean diff, and a green suite.
+Expected: a clean diff, and a green suite. **`clean` is not achievable and the grep above
+cannot be empty** — measured reasoning, 2026-10-09: `jellyfin-ffmpeg` is a *substring of a
+package name the purge code must spell*, so `provision-rootfs.sh` matches on
+`dpkg -s jellyfin-ffmpeg7` and on `rm -rf /usr/lib/jellyfin-ffmpeg`, and this task's own test
+arm matches on the literal it forbids. The remainder after this task is therefore: the purge
+lines, `test-worker.sh`'s guard, and the transcripts (docs/08, docs/09) plus docs/11, which
+keep their as-run paths by design. Three more measured 2026-10-09 and deliberately left, so a
+reviewer does not read them as misses: `test-worker.sh:347,360` (two comments recording the
+2026-10-03 measurement that the box had no `ffmpeg` on PATH, in past tense and with the
+counts that follow from it), `CLAUDE.md`'s Key Constraint 2 (it explains what the retired
+prefix *was*, which is the sentence that retired it), and `docs/07`'s historical decision
+record. What the grep is *for* is the thing Task 6 made visible — that no **default** and no
+**live** comment names the retired private prefix any more.
 
-- [ ] **Step 6: Commit**
+> **AS EXECUTED 2026-10-09 — the command list above is missing its first two invocations, and
+> the generation carries two files more than its name says.** Both are narrowings of the same
+> kind: an omission that would have failed loudly, and a superset that would have been
+> invisible.
+>
+> **1. `--activate` cannot be reached without `--author` and `--stage`.** The real surface is
+> `--stage <name> <dir>` (rsync a tree to the author box, then `cubox-app stage`) and
+> `--activate <gen|name>` (`16-fleet-rollout.sh:12-13`, `:666-687`). Both take arguments the
+> plan's list has no place for — in particular `--stage` needs the **directory** whose `etc/`
+> becomes the generation, and the plan never says where that directory comes from. Recorded
+> because the next reader will hit the same blank.
+>
+> **2. The candidate was built FROM generation 0008's tree, not from `configs/`.** That is what
+> established the file set (six files plus the `.wants` symlink, which `rsync -a` carries and
+> `scp -r` does **not** — `scp` dereferenced it into an 8423-byte regular file on the first
+> attempt, which would have turned a symlink into a second copy of the unit). The repo's
+> working-tree copies were then overlaid. The manifest diff against 0008 is exactly three
+> files:
+>
+> | path | 0008 | 0009 | why |
+> |---|---|---|---|
+> | `etc/cubox-transcode/worker.sh` | `b7e8619d…` | `48a3bb94…` | **this task** |
+> | `etc/cubox-transcode/transcode-ctl` | `48f12b09…` | `dba08680…` | citation + comment |
+> | `etc/systemd/system/cubox-state-save.service.d/transcode-start.conf` | `228736ed…` | `0db2fb09…` | comment |
+>
+> The two extra files are **comment-only**, and both are repo-side edits dated **2026-10-06**
+> that had never been delivered: `transcode-ctl` still said "see CLAUDE.md item 54" where the
+> repo now says `docs/08` (Task 5's citation repair), and `transcode-start.conf` was missing
+> the "THERE IS A THIRD PARTY" paragraph about `cubox-shared-apply`'s `post_systemd()`. They
+> are in this generation because the alternative — staging only `worker.sh` — would have left
+> the layer permanently behind its own repo, which is the divergence item 90 spent thirteen
+> hours mis-reporting as a box fault. **Disjointness is unaffected**: neither adds a path, and
+> the gate reports the same 7 `etc/` paths before and after. Named here so the generation's
+> manifest is not read as containing changes its title does not mention.
+>
+> **3. Activated while cubox-1's worker was deliberately stopped (Task 7 step 5), and that
+> produced the cleanest evidence the `/run` gate has had.** `cubox-shared-apply` on the
+> activation said, in its own words:
+>
+> ```
+> NOT starting cubox-transcode.service: /run/cubox-transcode.started says it already
+> started this boot, so the stop was deliberate (systemctl start overrides)
+> ```
+>
+> — i.e. the stop survived not only the 15-minute save timer but a **generation activation**,
+> which is a second reader of the same marker (item 54's own third-party paragraph, the one
+> this generation is delivering). `--apply` then converged cubox-2, which deferred its restart
+> instead: `cubox-transcode.service NOT restarted: a pass is in flight; the 15-minute timer
+> will retry at the next pass boundary`. Both behaviours are the designed ones — a box
+> stopped on purpose, and a box mid-pass.
+>
+> Fleet state after: `--status` reads `applied=0009   current` on **both** boxes, and both live
+> copies are `48a3bb94a9c150a3c9a7dd4f5dd12651` with **0** occurrences of `_ff_pair`.
+>
+> **`05-verify-boot.sh` then reported 91/92, and the one red is this task's own stop** —
+> `cubox-transcode.service is 'inactive', last active 15:32:30`. That is the honest count for
+> this moment, and it corrects Task 7 step 3's 90/92 exactly as diagnosed there: the **drift
+> check went green on both boxes the instant the working tree and the delivered generation
+> agreed**, so both earlier reds were the edit in progress and neither was a fleet fault. The
+> worker is restarted after Task 7 step 6; 92/92 is the closing number.
+
+> **CLOSED 2026-10-09 — the closing number is 92/92, measured after the reboot.** Both boxes
+> took generation 0009 and both were restarted, so the 91/92 above was the deliberate stop and
+> nothing else. The final `05` run is Task 7 step 3's, at 17:34:02Z, and its only post-hoc
+> change is the `05` message defect that run exposed (corrected there, and in `docs/08` item
+> 40): it does not touch this task. `--status` reads `applied=0009 current` on both, the live
+> `worker.sh` on both is `48a3bb94a9c150a3c9a7dd4f5dd12651`, and `_ff_pair` occurs **0** times
+> in the delivered file — which is what this task was for.
+
+- [x] **Step 6: Commit**
 
 ```bash
 git add configs/transcode/worker.sh scripts/test-worker.sh
