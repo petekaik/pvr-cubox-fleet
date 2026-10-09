@@ -198,6 +198,20 @@ mutate() {
     mrun rc-collapse       '[FAIL] could-not-ask twice' \
         's|if (( rc == 255 )); then return 2; fi|if (( rc == 255 )); then return 1; fi|' '-'
 
+    # --- the VPU verdict's message ------------------------------------------
+    # THE ORIGINAL BUG, restored verbatim: `0` is a non-empty string, so `:+`
+    # fires and the suffix prints whatever log supplied the probe. This is the
+    # mutation that matters, because it was live on the fleet for the whole life
+    # of the check and nothing went red -- the verdict it appends to was correct
+    # every time, which is why no census in this file could see it.
+    mrun vpu-suffix-always '[FAIL] dmesg-holds-it' \
+        's|^        local from_journal=""$|        local from_journal=0|' '-'
+    # The LENIENT direction on the journal arm: a box whose ring has wrapped is
+    # then told the probe came from a buffer that actually lacks it, so the one
+    # case where the sentence carries real information says nothing.
+    mrun vpu-suffix-never  '[FAIL] journal-only' \
+        's|^            from_journal=1$|            from_journal=""|' '-'
+
     echo ""
     echo "Summary: $mp passed, $mf failed"
     exit $(( mf > 0 ? 1 : 0 ))
@@ -564,4 +578,111 @@ printf '\nSummary: %s/%s remote_check cases\n' "$RCPASS" "$((RCPASS+RCFAIL))"
 RC
 
 bash "$T/rcrun.sh" || STATUS=1
+
+# ---------------------------------------------------------------------------
+# the VPU verdict's MESSAGE -- what it claims about which log it read
+# ---------------------------------------------------------------------------
+#
+# The verdict branch is chosen by three greps and was always right; the sentence
+# appended to it was not, and on 2026-10-09 it cost an operator a reboot. The
+# suffix is gated with ${from_journal:+word}, and `:+` tests for UNSET OR EMPTY,
+# so `local from_journal=0` made it permanently true: 05 reported "recovered from
+# the journal of this boot; the live dmesg buffer no longer holds it" on every
+# run, on every box, while `dmesg` in hand returned the init line in 544ms --
+# four runs out of four, with `bash -x` showing `from_journal=0`. That reading is
+# what sent us looking for a log-eviction mechanism that was never there, so the
+# defect is not cosmetic in cost even though the verdict was unaffected.
+#
+# It is item 40's item, and item 40's own conclusion was WRONG in the same way
+# this was: it recorded the suffix as "a real signal" distinguishing the two
+# boxes. It never distinguished anything -- it printed unconditionally. A message
+# is a claim, and a claim the code did not establish is the class CLAUDE.md files
+# eight times (items 46, 56, 58, 62, 75, 84, 92). So it gets its own cases.
+#
+# EXTRACTED BY MARKER, NEVER RETYPED (items 45/58), like the two sections above:
+# a copy of the span here would agree with any bug in the span, which is precisely
+# how the suffix survived four live runs.
+VPUBLOCK="$T/vpu_verdict.sh"
+$AWK '
+    /coda_dmesg="\$\(grep -i coda/            { on = 1 }
+    on                                        { print }
+    on && /only .firmware request failed. is fatal/ { fin = 1 }
+    fin && /^        fi$/                     { exit }
+' "$VERIFY" > "$VPUBLOCK"
+# SHAPE guards only -- what the span SAYS is the cases' job. These catch "the awk
+# grabbed the wrong span", which is item 57's quiet direction: an early stop or an
+# over-run still yields a file that assembles and still runs.
+[ -s "$VPUBLOCK" ] || { echo "EXTRACTION FAILED: the VPU verdict span is gone from $VERIFY" >&2; exit 2; }
+$GREP -qF 'from_journal' "$VPUBLOCK" \
+    || { echo "EXTRACTION FAILED: the span does not reach the from_journal logic" >&2; exit 2; }
+[ "$(/usr/bin/tail -1 "$VPUBLOCK" | tr -d ' ')" = "fi" ] \
+    || { echo "EXTRACTION FAILED: the span does not end on its closing fi -- it over-ran or stopped short" >&2; exit 2; }
+
+{
+    cat <<'VPRE'
+set -uo pipefail
+dmesg_all=""; coda_journal=""
+V_ok=0; V_bad=0; V_info=0; V_txt=""
+ok()   { V_ok=$((V_ok+1));   V_txt="$V_txt"$'\n'"  ok: $1"; }
+bad()  { V_bad=$((V_bad+1)); V_txt="$V_txt"$'\n'"  bad: $1"; }
+info() { V_info=$((V_info+1)); V_txt="$V_txt"$'\n'"  info: $1"; }
+# The span declares `local`, so it needs a function frame; the two inputs above
+# stay global because the span reads them and never assigns them.
+vpu_block() {
+VPRE
+    cat "$VPUBLOCK"
+    cat <<'VPOST'
+}
+
+VPASS=0; VPFAIL=0
+vpu_case() { # <name> <dmesg> <journal> <want-ok> <want-bad> <want-info> <needle|-> <forbidden|->
+    local name="$1" d="$2" j="$3" w_ok="$4" w_bad="$5" w_info="$6" needle="$7" forbid="$8"
+    V_ok=0; V_bad=0; V_info=0; V_txt=""; dmesg_all="$d"; coda_journal="$j"
+    vpu_block
+    local why=""
+    [ "$V_ok"   = "$w_ok"   ] || why="$why ok=$V_ok(want $w_ok)"
+    [ "$V_bad"  = "$w_bad"  ] || why="$why bad=$V_bad(want $w_bad)"
+    [ "$V_info" = "$w_info" ] || why="$why info=$V_info(want $w_info)"
+    if [ "$needle" != "-" ] && ! printf '%s' "$V_txt" | grep -qF -- "$needle"; then
+        why="$why missing-needle[$needle]"
+    fi
+    # The forbidden half is the point of this section: a census cannot see a
+    # sentence, and an extra one is invisible to every count in this repo.
+    if [ "$forbid" != "-" ] && printf '%s' "$V_txt" | grep -qF -- "$forbid"; then
+        why="$why forbids[$forbid]"
+    fi
+    if [ -z "$why" ]; then
+        VPASS=$((VPASS+1)); printf '[ ok ] %-18s ok=%s bad=%s info=%s\n' "$name" "$V_ok" "$V_bad" "$V_info"
+    else
+        VPFAIL=$((VPFAIL+1)); printf '[FAIL] %-18s%s\n%s\n' "$name" "$why" "$V_txt"
+    fi
+}
+
+INIT='coda 2040000.vpu: Initialized CODA960.'
+FW='coda 2040000.vpu: Firmware version: 3.1.1'
+# The regression case. `dmesg` holds the probe, so the suffix must be ABSENT --
+# and this is the exact input the live fleet produced while the suffix printed.
+vpu_case "dmesg-holds-it" "$INIT
+$FW" "$INIT
+$FW" 1 0 1 "CODA960 VPU initialized" "recovered from the journal"
+# The other direction, which the fix must not break: the ring has wrapped (item
+# 40's 19h measurement) and only the journal holds it, so the suffix is TRUE and
+# says why. Deleting the gate outright would pass the case above and fail this one.
+vpu_case "journal-only" "coda 2040000.vpu: decode failed
+coda 2040000.vpu: decode failed" "$INIT
+$FW" 1 0 1 "recovered from the journal" "-"
+# Both logs hold coda lines but no probe: still a bad, and NOT "no coda lines" --
+# the check says which of the two situations it is in.
+vpu_case "neither-holds-probe" "coda 2040000.vpu: decode failed" "coda 2040000.vpu: decode failed" \
+    0 1 3 "state unclear" "-"
+vpu_case "no-coda-anywhere" "" "" 0 1 2 "no coda lines" "-"
+
+printf '\nSummary: %s/%s VPU message cases\n' "$VPASS" "$((VPASS+VPFAIL))"
+[ "$VPFAIL" -eq 0 ] || exit 1
+VPOST
+} > "$T/vpurun.sh"
+
+bash -n "$T/vpurun.sh" || { echo "the assembled VPU harness does not parse" >&2; exit 2; }
+VERIFY="$VERIFY" bash "$T/vpurun.sh" || STATUS=1
+
 exit "${STATUS:-0}"

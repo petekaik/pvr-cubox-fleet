@@ -2806,10 +2806,29 @@ update Jellyfin, change VPU modules).
       The whole ring buffer now begins at t=2101s; everything from the boot, including the
       probe at ~t=22s, has been pushed out. Without the journal union this box's VPU check
       would report `no coda lines ... cannot tell whether the VPU probed` — a FAIL — against a
-      VPU that is working. **The `from_journal` suffix is therefore a real signal, and the two
-      boxes differ:** cubox-2 holds 12 coda lines and still has the init line (`from_journal=0`),
-      cubox-1 does not (`from_journal=1`). An earlier note in this project attributed the suffix
-      to cubox-2; the measurement says the opposite, and the attribution is corrected here.
+      VPU that is working.
+
+      **CORRECTED 2026-10-09 — the `from_journal` suffix was never a signal.** This item
+      originally read it as one, and drew the two boxes' difference from it: "cubox-2 holds 12
+      coda lines and still has the init line (`from_journal=0`), cubox-1 does not
+      (`from_journal=1`)"; an earlier note had attributed the suffix to cubox-2 and that
+      attribution was "corrected" to the opposite. Both readings were about a variable that was
+      never consulted. The suffix printed **unconditionally, on every run and every box**,
+      because it was initialised `local from_journal=0` — and `${var:+word}` tests for unset or
+      **empty**, so a `0` is exactly as truthy as a `1`. Measured four consecutive times on
+      2026-10-09 with `dmesg` in hand returning 12 coda lines including the init line in 544ms,
+      while the sentence printed anyway, and `bash -x` showing `from_journal=0` at that moment.
+      The VERDICT was always right — the branch is chosen by the greps below, not by this
+      variable — so nothing the check *decided* was wrong, and no census could ever see it. Only
+      the message lied, in the direction that reads as an alarm: it is what sent a later session
+      hunting for a log-eviction mechanism that was not there. Fixed to `local from_journal=""`.
+      Both directions are now driven by `scripts/test-verify-transcode.sh`, on the span extracted
+      from `05-verify-boot.sh` rather than retyped (item 84) — cases `dmesg-holds-it` (suffix must
+      be absent) and `journal-only` (suffix must be present) — and each is proven able to go red
+      under `--mutate`. **The measurement quoted above is unaffected:** the two boxes' `dmesg`
+      contents really did differ, and those figures come from `dmesg | grep` directly, not from
+      this suffix. The general rule is the one this item already states, applied to a message
+      rather than a verdict: **a claim has to be derived from something.**
 
       What produced the flood is item 49's family and is worth knowing for the
       post-processing phase: **every one of the 1926 lines is `coda 2040000.vpu: decode

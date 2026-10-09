@@ -958,7 +958,19 @@ verify_one() {
         # Union of live buffer and this boot's journal; either may hold the probe.
         local coda_all="$coda_dmesg"
         [[ -n "$coda_journal" ]] && coda_all="$coda_all"$'\n'"$coda_journal"
-        local from_journal=0
+        # EMPTY, not 0. The suffix below is gated with ${from_journal:+word},
+        # and `:+` tests for an UNSET OR EMPTY value -- so `local from_journal=0`
+        # made the gate permanently true and the suffix printed on every run,
+        # on every box, whether or not the journal was the source. Measured
+        # 2026-10-09 (docs/12 task 7 step 3): with `dmesg` in hand, returning 12
+        # coda lines in 544ms including the init line, 05 still reported
+        # "recovered from the journal of this boot; the live dmesg buffer no
+        # longer holds it" -- four times out of four, and with bash -x showing
+        # `from_journal=0`. The VERDICT was always right, because the branch is
+        # chosen by the greps below and not by this variable; only the message
+        # lied, in the direction that reads as an alarm. Item 40's claim that
+        # this suffix is a real signal is corrected there.
+        local from_journal=""
         if ! grep -qi "Initialized CODA960" <<<"$coda_dmesg" \
            && grep -qi "Initialized CODA960" <<<"$coda_journal"; then
             from_journal=1
