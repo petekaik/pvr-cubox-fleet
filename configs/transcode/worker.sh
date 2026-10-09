@@ -823,19 +823,51 @@ verify_artifact() {
 # ---------------------------------------------------------------------------
 # The stall watchdog. Bounds the cost of item 52's encoder deadlock.
 #
-# The deadlock: the VPU encoder never finishes the source-EOF drain.
-# `enc0:0:h264_v4l` parks in an infinite poll() and every other ffmpeg thread
-# parks on a futex behind it. Measured on both boxes 2026-09-25 -- the process is
-# alive, holding /dev/video2, the NAS is responsive (32 ms), and the frame
-# counter never moves again. The driver has already named the condition:
+# The deadlock: the VPU encoder's `enc0:0:h264_v4l` thread parks in an infinite
+# poll() and every other ffmpeg thread parks on a futex behind it. Measured on
+# both boxes 2026-09-25 -- the process is alive, holding /dev/video2, the NAS is
+# responsive (32 ms), and the frame counter never moves again.
 #
-#     [h264_v4l2m2m] All capture buffers returned to userspace. Increase
-#                    num_capture_buffers to prevent device deadlock...
+# TWO CLAIMS THAT USED TO STAND HERE WERE MEASURED FALSE ON 2026-10-09, and they
+# are recorded only so nobody re-derives them (item 98). Each pointed at the wrong
+# remedy:
 #
-# `-num_capture_buffers 16` was IN the argv and did not prevent it. Nothing else
-# ends these jobs: `timeout -s KILL $cap` is 6x the source duration plus 300 s,
-# so a 30-minute episode burns 3 h 05 m and produces nothing, then the box moves
-# on with the file one strike closer to permanent retirement.
+#   * It is NOT the source-EOF drain. On `Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts`
+#     (595.25 s) the counter stops at frame 13953 = source ~558.5 s, while the
+#     video stream's last packet is at 593.62 s and audio's at 592.35 s -- about
+#     34 s of BOTH still to come. Seeked to 520 s the same source wedges at frame
+#     977, the same source position, so `-ss` does not move the wedge.
+#   * The capture pool is NOT the variable. 64 and 128 both stop at frame 13953; if
+#     the pool were what ran out, 128 would have bought 2.56 s (~64 frames) of extra
+#     progress and it bought none.
+#
+# The driver message the original comment quoted is the ONE thing in it that was
+# right, and a draft correction of it was itself wrong -- so it is stated here with
+# its measurement. `[h264_v4l2m2m] All capture buffers returned to userspace.
+# Increase num_capture_buffers to prevent device deadlock...` reads like a
+# steady-state complaint, but it fires in every one of the five runs at the DEFAULT
+# muxer (19-82 times) and in none of the four runs carrying the fix, one of them past
+# frame 5943. It names the condition; it does not name the remedy.
+#
+# THE FIX is one output option in the argv below -- `-max_interleave_delta 1` --
+# and it was measured, not inferred. Same source, same seek, same pool, one option
+# apart: the default muxer (a 10 s interleave window) wedges at frame 977, and the
+# option completes at frame 1852, rc=0, no muxer warnings, artifact graded clean.
+# WHAT IS NOT CLAIMED HERE is why the default window fails to save it; the fix is
+# downstream of that question, and the honest state of the mechanism is "the
+# muxer's interleave buffering is what starves the encoder".
+#
+# The option is an OUTPUT option (`E` in `ffmpeg -h full`). Before the input it is
+# silently inert and the deadlock comes back with nothing to show for it -- which
+# is how the first attempt at this fix was mis-tested. test-worker.sh now guards
+# both its presence and its placement.
+#
+# This watchdog STAYS. One option closes the wedge we have characterised; an
+# uncharacterised one on a source we have not met yet is the case it exists for.
+#
+# Nothing else ends these jobs: `timeout -s KILL $cap` is 6x the source duration
+# plus 300 s, so a 30-minute episode burns 3 h 05 m and produces nothing, then the
+# box moves on with the file one strike closer to permanent retirement.
 #
 # WHY THIS IS NOT JUST "KILL IT IF THE OUTPUT STOPS GROWING", which is the
 # obvious version and would be a serious regression. A HEALTHY job also freezes
@@ -935,7 +967,7 @@ run_transcode() {
         -b:v "$br" -pix_fmt yuv420p \
         -c:a aac -b:a "$AUDIO_BR" -sn \
         "${lim[@]}" \
-        -f mp4 -movflags +faststart \
+        -max_interleave_delta 1 -f mp4 -movflags +faststart \
         "$tmp" > "$logf" 2>&1 &
     pid=$!
 

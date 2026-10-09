@@ -7745,3 +7745,91 @@ update Jellyfin, change VPU modules).
     looks like everything else" -- and a diagnostic that reports a number without one is reporting
     a hypothesis. Item 13 asked this exact question on 2026-09-25 and could not answer it: its
     header says so, in the sentence that names the comparison it exists to make.
+
+98. **An A/B whose control never produced the failure proves nothing -- and this one had to be
+    re-run to get a control that did.** The item-52 encoder deadlock has been described for weeks
+    as a source-EOF drain. It is not. Measured 2026-10-09 on `Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts`
+    (595.25 s): the frame counter stops at 13953, i.e. source ~558.5 s, while the video stream's last
+    packet is at 593.62 s and the audio's at 592.35 s -- **~34 s of BOTH still to come**. Seeked to
+    520 s the same source wedges at frame 977, the same source position, so `-ss` does not move it.
+    And 64 and 128 both freeze at 13953, which is arithmetic the old story cannot survive: if the
+    capture pool were what ran out, 128 would have bought 2.56 s (~64 frames) of extra progress, and
+    it bought none. The config's own history had already recorded a non-EOF stall (`09-22_17-30`
+    stalled at frame 1649 of ~45013) and filed it as the exception.
+
+    The thread dump at the freeze is item 52's signature, reproduced on demand: `enc0:0:h264_v4l`
+    parked in **syscall 168 (`ppoll`) with arg1 = `0xffffffff`** -- an infinite timeout -- with all 21
+    other threads futex-waiting, `mux0:mp4` among them.
+
+    The fix is one output option, `-max_interleave_delta 1`. Its default is `10000000` (10 s), and
+    `ffmpeg -h full` flags it `E` -- an *encoding/output* option. Measured as a matched pair, same
+    source, same `-ss 520`, same `-num_capture_buffers 64`, one option apart:
+
+        default muxer            WEDGED   frozen at frame 977, ppoll(-1)   (the control)
+        -max_interleave_delta 1    rc=0   frame 1852, 52124 KiB, 0 muxer warnings
+
+    The artifact grades clean on every axis the worker checks -- h264, `progressive`, one audio
+    track, and **zero** `Non-monotonous` / `not in dts order` / `forcing output` lines -- and it is
+    not badly interleaved either: 1.91 packets per stream switch against the published single-pass
+    files' 1.33, i.e. chunkier, not finer.
+
+    **Then the full source, which is the test the matched pair is not.** The pair above is short and
+    seeked; the thing that actually fails in production is the whole file from the start. Run that
+    way -- no `-ss`, `-num_capture_buffers 64`, the option in place, the production argv shape --
+    `Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts` **completes: rc=0 at frame 14828, 449,994,703 bytes,
+    0.195x, maxrss 123620 KiB.** It does not stop at 13953, which is precisely where the identical
+    command without the option stopped, three times, at two pool sizes. `ffprobe` on the output:
+    h264 `progressive`, **one** aac track, duration **595.12 s** against the source's 595.25, moov
+    present, and zero muxer warnings of any of the four kinds. A 595 s artifact of the full source
+    is the thing item 52 recorded as unreachable at this configuration.
+
+    **The control is the part worth recording.** The first attempt at this fix "wedged", and that
+    result was carried for a while as evidence that the option does not work. It was worthless:
+    `f1` and `f2` were launched in the *same second* on the *same box*, and this hardware has only
+    ever run one 1080p VPU stream at a time -- two arms sharing `/dev/video2` measure each other.
+    What exposed it was not re-reading their logs but a property of the runs themselves: both
+    stopped at frame 978 with ~28 MB, which is a collision, not a result. Run one arm at a time and
+    the same configuration wedges cleanly while the option completes. **Two arms in the same second
+    is a control that cannot fail, and a control that cannot fail is not a control** (item 94 is the
+    same lesson pointing the other way).
+
+    Two claims about the mechanism had to be withdrawn, both mine, and both were load-bearing enough
+    to have sent the fix in the wrong direction. The first: that `per_dts`'s `max_interleave_delta`
+    escape "is guarded on the very condition that is failing, so it can never fire". Reading
+    `libavformat/mux.c` (release/7.1) says otherwise -- the guard
+    `nb_interleaved_streams == stream_count + noninterleaved_count` is **satisfied** at `2 == 1 + 1`
+    when exactly one stream is starved, and `flush = 1` pops exactly ONE packet
+    (`mux.c:1064-1076`), so a firing escape degenerates to passthrough and *cannot* wedge. It is the
+    escape's absence that wedges, which is exactly why forcing it closes the hole. The second: that
+    the muxer hoards capture buffers. Line 987 already flushes whenever every stream has a packet
+    buffered, so in steady state it holds about one packet per stream. **What is measured is that
+    the option works, and what the encoder blocks on. The chain from the muxer's window to a 10 s
+    default that never opens is not measured and is not claimed.**
+
+    A third claim was withdrawn before it shipped, and it is why worker.sh's comment now says the
+    *opposite* of what a draft of it said. The driver's `[h264_v4l2m2m] All capture buffers returned
+    to userspace. Increase num_capture_buffers to prevent device deadlock...` reads like a
+    steady-state complaint, and the draft asserted it "fires continuously from ~7 s into a HEALTHY
+    run" -- which would have made the message worthless as evidence and quietly deleted a real
+    signal. The nine probe logs are all still on the box and settle it in one command: the message
+    fires in **every one of the five runs at the default muxer (19-82 times) and in none of the four
+    runs carrying the fix**, one of those past frame 5943. So it names the condition (the original
+    comment was right) and it names the wrong remedy (128 changes neither the message nor the
+    wedge). **A plausible-sounding correction is a claim like any other, and this one was a single
+    `grep -c` away from being true.**
+
+    Two things were tested and are not the answer, so nobody re-derives them. Mainline FFmpeg will
+    not fix this: `v4l2_m2m_enc.c`, `v4l2_m2m.c` and `v4l2_context.c` are byte-identical between
+    jellyfin-ffmpeg 7.1.4 and FFmpeg master, and `v4l2_buffers.c` differs only by an include and a
+    `fallthrough` macro -- so "drop the fork, go mainline" is a no-op for this bug, because the code
+    already *is* the newest code. Nor will the kernel: `drivers/media/v4l2-core/v4l2-mem2mem.c` and
+    `.../chips-media/coda` show only treewide refactors and a resume interface. A two-pass split
+    (VPU video-only, then `-c:v copy` + AAC) does work -- 242 s + 44 s against the 227 s the
+    single-pass costs on the same clip, about +29% -- and is *not* needed; it stays as the fallback
+    if some future source wedges with the option in place.
+
+    The guard is a **range check, not a grep**: the option is silently inert before the input, which
+    is how the mis-tested attempt could have shipped looking correct. `scripts/test-worker.sh`
+    asserts the option's presence *and* that it sits after `-i "$src"` and before the output, and it
+    was mutation-tested both ways -- removing it reddens both halves, moving it before the input
+    reddens only the placement half.

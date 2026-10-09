@@ -275,6 +275,11 @@ pvr-cubox-fleet/
     ├── 16-fleet-rollout.sh            # T2 operator surface: --status, --diff (the
     │                                  #   fleet-wide T2/T3 disjointness gate), --author,
     │                                  #   --stage, --activate, --rollback, --apply
+    ├── 17-stall-probe.sh              # DIAGNOSTIC, runs ON a CuBox: reproduce the item-52
+    │                                  #   encoder deadlock and dump the KERNEL state of
+    │                                  #   every ffmpeg thread while it stands. ONE ARM PER
+    │                                  #   BOX -- two in the same second share /dev/video2
+    │                                  #   and measure each other, so both "wedge" (item 98)
     ├── verify-built-rootfs.sh         # Inspect a built rootfs tree before publishing it
     ├── dtb-dump.py                    # Decompile a DTB back to source
     ├── test-worker.sh                 # Offline tests: config, state, skiplist, --limit handling
@@ -634,7 +639,7 @@ verbatim, numbering intact, to **`docs/08-forensic-lessons.md`** — ~515 KB, 96
 what this file used to be. This file is injected into every session's context on
 every turn, so carrying them here left no working headroom, and autocompact fired
 every 45–100 seconds until the session died. Items 69+ were appended after the
-move; new items go straight into that file. Item 97 is the newest.
+move; new items go straight into that file. Item 98 is the newest.
 
 **Paths inside those items are as-of-their-writing.** The monitor left this repo
 on 2026-10-06, so an item naming `configs/monitor/…`, `scripts/15-deploy-monitor.sh`
@@ -649,7 +654,7 @@ grep -n '^22\. ' docs/08-forensic-lessons.md     # read item 22
 ```
 
 Read the matching item **before** touching the area it covers — the index below
-covers items 6 to 96, one row each. Do not read the file end to end.
+covers items 6 to 96, one row each, with 97 and 98 appended below the table. Do not read the file end to end.
 
 A few are hard rules rather than history, because they describe mistakes that
 have already been made twice on this project: **25, 45, 50, 51, 56, 57, 58, 64, 69, 72, 87, 93, 96**.
@@ -744,6 +749,7 @@ have already been made twice on this project: **25, 45, 50, 51, 56, 57, 58, 64, 
 | 91 | The two `claim = NOT YET IMPLEMENTED` notes in `checks.conf` prescribed a mechanism the work did not need — a store handle in `Context` for a two-sample comparison — and reading them as settled is what kept the checks deferred. Measurement replaced it: the worker deletes its temp on **every** path that ends a job (rename on success `worker.sh:967`, `rm` on failure `:989`), so a `.part` with **no pass in flight** is decisive on one sample; and `pass_lock` only became usable on 2026-10-01, when item 87 moved the lock from per-process to per-pass — the claim was written against a fleet that no longer existed, and nothing marks that. `lock_take()`'s truncate redirect also gives the pass start for free as the lock's mtime, which is the gate that keeps a never-cleared `run/<host>.job` from grading the *previous* pass. The 2026-09-26 capture already carried that false RED (heartbeat 4 h 58 m older than the pass that had just ended). **A note that says what must be built is a hypothesis, not a specification — re-derive the requirement from the code it describes.** |
 
 | 97 | The fleet's "bit-corruption" was a decoder message read as damage: `non-existing SPS/PPS 0` means the decoder has not been handed a parameter set YET, which is what a recording that starts mid-GOP looks like — confined to the first ~0.9 s, universal across the library (a PUBLISHED file carries more of them than the failing one), and 0 `corrupt decoded frame` in all four files fully decoded. Transport is intact (0 continuity errors over 349 MB, against a control that reports 9 for 40 duplicated packets), the NFS bytes are md5-identical to the NAS's own, and the job died of item 52's drain deadlock at frame 13953 of ~14900 — at 64 AND 128 buffers. Both tuners are one WinTV-dualHD on the USB2 root hub with no reset in `dmesg` since boot. Three of the four questions were settled by asking whether a KNOWN-GOOD artifact produces the same message. |
+| 98 | The item-52 encoder deadlock is **not** an EOF drain and **not** the capture pool: it stops at source ~558.5 s with ~34 s of *both* streams still to come, and 64 and 128 freeze at the same frame. The control that had "proved" the fix does not work was two arms launched in the same second on one box — a control that cannot fail proves nothing. Fixed by one output option, `-max_interleave_delta 1` (default 10 s), measured as a matched pair: the default wedges at frame 977 in `ppoll(-1)`, the option completes at frame 1852 rc=0 — and the **full source from the start** then runs to the end (frame 14828, rc=0, 595 s artifact) where the default never passes 13953. Mainline FFmpeg and the kernel are byte-identical here, so neither upgrade helps. Guarded by a presence-*and*-placement range check in `test-worker.sh`. |
 
 ### Keeping sessions alive — what costs context on every turn
 

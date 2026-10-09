@@ -452,6 +452,21 @@ has 'soft,vers=3' && ok "write mount is soft" || bad "write mount is not soft"
 has 'flock -w 3600' && ok "flock -w (blocking), not -n" || bad "flock is not blocking"
 has 'mv -f "$tmp" "$final"' && ok "publish is a bare mv -f (rename(2))" || bad "publish is not an atomic rename"
 has '$HOST.part' && ok "temp carries the host token" || bad "temp does not carry the host token"
+# The item-52 deadlock fix, and its PLACEMENT. `-max_interleave_delta` is an OUTPUT
+# option (`E` in `ffmpeg -h full`); given before the input it is silently inert and
+# the wedge returns with nothing to show for it -- which is how the first attempt at
+# this fix was mis-tested. So presence is only half the guard; the second half is the
+# order, and it is why this is a range check over run_transcode()'s own argv rather
+# than a grep over the file (item 98).
+has '\-max_interleave_delta 1' && ok "interleave escape forced (the item-52 fix)" \
+    || bad "-max_interleave_delta 1 missing: the item-52 deadlock returns"
+awk '/^run_transcode\(\)/,/^}/' "$WORKER" | awk '
+    /-i "\$src"/            { i=NR }
+    /-max_interleave_delta/ { m=NR }
+    /\$tmp" > "\$logf"/     { o=NR }
+    END { exit !(m && i && o && m > i && m < o) }' \
+    && ok "-max_interleave_delta sits after the input, before the output" \
+    || bad "-max_interleave_delta is not an output option here (silently inert)"
 # -e is also what makes the NEGATIVE guards meaningful: they were the ones
 # silently passing above.
 has 'init_hw_device' && bad "init_hw_device present (this build rejects it)" || ok "no init_hw_device"

@@ -213,7 +213,9 @@ FREE_FACTOR=3
 # argv is gone, but the state config's mtime (2026-09-25T23:38:24Z) postdates that
 # run, and cubox-2's identical window is MEASURED at 16 -- so attempt 1 was at 16,
 # and at 64 it published on 2026-09-26 (956.0 MiB, duration 999/1000, 5388 s). That
-# makes it very probably a fifth 16-dies/64-lives case, and the only non-EOF one.
+# makes it very probably a fifth 16-dies/64-lives case, and non-EOF -- which the
+# 2026-10-09 measurements showed is not the exception this line used to call it
+# (item 98; the deadlock is not an EOF drain at all).
 # It is NOT counted in the n=3 above: a pool size inferred from an mtime is not one
 # read from an argv. item 70 of docs/08-forensic-lessons.md states the chain.
 #
@@ -227,29 +229,38 @@ FREE_FACTOR=3
 # ---------------------------------------------------------------------------
 # AND 128 DOES NOT HELP EITHER, which was measured rather than assumed, and it is
 # the measurement that reframes the whole knob. cubox-1, 2026-10-09, one source
-# (`Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts`, 595.25 s, TWO video streams, and
-# bit-corrupt -- `non-existing SPS 0`, `non-existing PPS 0`, `decode_slice_header
-# error`, `no frame!`):
+# (`Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts`, 595.25 s, ONE video stream and ONE
+# audio stream -- an earlier revision of this stanza said TWO video streams, which
+# was never true of this file):
 #
 #     at 64:  DEADLOCK  frame 13953  (killed by the stall watchdog)
 #     at 128: DEADLOCK  frame 13953  (killed by the stall watchdog)
 #
-# Same frame, three runs, two pool sizes, both confirmed in the running argv. The
-# log had written 237 `Increase num_capture_buffers` warnings before the fatal
-# event, so the pool was being exhausted repeatedly MID-RUN, long before the drain
-# -- which is why a larger pool only moved the warnings, not the failure.
+# Same frame, three runs, two pool sizes, both confirmed in the running argv. So
+# the pool size is not the variable for THIS source, and the honest reading of the
+# table above is narrower than it first looks: 64 removed the failure on the three
+# sources where it was tested, and 128 removed nothing on this one. The arithmetic
+# says why: if the pool were what ran out, 128 would have bought 2.56 s (~64 frames)
+# of extra progress, and it bought none.
 #
-# So the pool size is not the variable for THIS source, and the honest reading of
-# the table above is narrower than it first looks: 64 removed the failure on the
-# three sources where it was tested, and 128 removed nothing on this one. Neither
-# is a fix for a corrupt drain. The real defect stays upstream -- FFmpeg's
-# `v4l2_receive_packet()` skips submission when `s->draining` and reaches
-# `v4l2_dequeue_v4l2buf(ctx, -1)`, i.e. `poll()` with an infinite timeout and no
-# error path. Raising the pool widens the window; it does not close it.
+# The knob that DOES close this source is not a pool size and is not in this file.
+# It is `-max_interleave_delta 1` in `run_transcode()`'s argv in worker.sh, which is
+# T2 -- delivered by `cubox-app activate`, no rebuild and no reboot. Measured
+# 2026-10-09 as a matched pair (same source, same seek, same pool, one option
+# apart): the default muxer wedges at frame 977 and the option completes at frame
+# 1852, rc=0. Item 98 of docs/08-forensic-lessons.md has the controls.
+#
+# Two further corrections to what this stanza used to assert. The deadlock is NOT
+# the source-EOF drain: the counter stops ~34 s before either stream's last packet,
+# and the same source seeked to 520 s wedges at the same source position. And the
+# "bit-corrupt" reading it carried is itself superseded -- `non-existing SPS/PPS 0`
+# is a recording that starts mid-GOP, not damage (item 97). Neither claim was ever
+# what made this source fail.
 #
 # This value is left at 64: it is the one with evidence behind it, and 128 has now
 # been tried on the source that actually fails and bought nothing. Re-raising it
-# is a one-line edit -- but do not read a raise as a remedy for a corrupt source.
+# is a one-line edit -- but do not read a raise as a remedy for the deadlock: the
+# pool is demonstrably not the variable, and the option in worker.sh is.
 #
 # Delivery is a config edit, and it takes effect on the next pass -- no reboot, no
 # redeploy, no rebuild. That is the intended shape for a per-device knob.
@@ -260,13 +271,14 @@ CAPTURE_BUFFERS=64
 # Stall watchdog: how a stalled encode is ended, and this pair exists because
 # nothing else ends one.
 #
-# The VPU encoder deadlocks on the source-EOF drain (item 52): `enc0:0:h264_v4l`
-# parks in an infinite poll(), every other ffmpeg thread parks behind it, and the
-# frame counter never moves again. `-num_capture_buffers 16` does not prevent it
-# -- measured on both boxes 2026-09-25, with 16 confirmed present in the argv.
-# Raising the pool to 64 DID remove it on the one file where that was tested (see
-# the CAPTURE_BUFFERS stanza above), and this watchdog stays anyway: an untested
-# recurrence on some other source is the case it exists for.
+# The VPU encoder deadlocks (item 52): `enc0:0:h264_v4l` parks in an infinite
+# poll(), every other ffmpeg thread parks behind it, and the frame counter never
+# moves again. It is not the source-EOF drain and not the capture pool -- item 98
+# has those measurements, and `-max_interleave_delta 1` in worker.sh's argv is what
+# closes the known case. `-num_capture_buffers 16` does not prevent it, measured on
+# both boxes 2026-09-25 with 16 confirmed present in the argv. This watchdog stays
+# anyway: one option closes the wedge that is characterised, and an uncharacterised
+# one on a source not yet met is the case it exists for.
 # Before this watchdog existed the only thing that ended such a job was the
 # wall-clock cap, 6x the source duration plus 300 s: 3 h 05 m for a 30-minute
 # episode, ending in no artifact and one strike against the file.
