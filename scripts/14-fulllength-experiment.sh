@@ -51,8 +51,8 @@
 # the default source while printing a banner that looks like a fresh run.
 set -uo pipefail
 
-FF="${FF:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg}"
-FFPROBE="${FFPROBE:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe}"
+FF="${FF:-/usr/bin/ffmpeg}"
+FFPROBE="${FFPROBE:-/usr/bin/ffprobe}"
 SRC="${1:-${SRC:-/mnt/recordings/Futurama/Futurama_2026-09-19_10-30.ts}}"
 OUT="${2:-${OUT:-/mnt/transcoded/_bufexp}}"
 BR="${BR:-4392k}"

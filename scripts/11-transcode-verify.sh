@@ -373,7 +373,7 @@ if [ -z "$out" ]; then
 fi
 printf 'out_root=%s\n' "$out"
 printf 'out_mounted=%s\n' "$(mnt "$out")"
-printf 'ffprobe=%s\n' "$(command -v ffprobe 2>/dev/null || echo /usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe)"
+printf 'ffprobe=%s\n' "$(command -v ffprobe 2>/dev/null || echo /usr/bin/ffprobe)"
 
 for k in TOTAL RECENT_MIN MIN_BYTES MAX_ATTEMPTS; do
     printf '%s=%s\n' "$k" "$(get "$k")"
@@ -958,7 +958,7 @@ if [ "${AUDIO_SAMPLE:-0}" -gt 0 ] 2>/dev/null && [ "$C_DONE" -gt 0 ]; then
     else
         ip="$(ip_for "$AUD_ID")"
         fp="$($SED -n 's/^ffprobe=//p' "$T/facts.$AUD_ID" | $HEAD -1)"
-        [ -n "$fp" ] || fp=/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe
+        [ -n "$fp" ] || fp=/usr/bin/ffprobe
         oroot="$($AWK -F'|' -v i="$AUD_ID" '$1 == i { print $8 }' "$T/params")"
         # One argv element per rel. An indexed array is bash 3.2-safe, which
         # matters: this runs under macOS /bin/bash 3.2 (no associative arrays).

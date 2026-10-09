@@ -50,8 +50,8 @@
 
 set -uo pipefail
 
-FF="${FF:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg}"
-FFPROBE="${FFPROBE:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe}"
+FF="${FF:-/usr/bin/ffmpeg}"
+FFPROBE="${FFPROBE:-/usr/bin/ffprobe}"
 
 # A real recording off the Storage-NAS share, already automounted ro on both
 # boxes. 1080i25 h264 Main L4.0, field_order=tt, mp2 audio, dvb_teletext subs.

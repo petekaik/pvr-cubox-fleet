@@ -57,7 +57,7 @@
 
 set -uo pipefail
 
-FF=${FF:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg}
+FF=${FF:-/usr/bin/ffmpeg}
 SRC=${SRC:-/mnt/recordings/Futurama/Futurama_2026-09-17_16-55.ts}
 SS=${SS:-600}          # seek offset. NOT arbitrary: this source's coda decode has
                        # hung at its 300s mark, silently -- zero frames, zero errors.

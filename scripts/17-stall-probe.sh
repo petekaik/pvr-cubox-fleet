@@ -41,7 +41,7 @@ SS="${4:-}"
 # MUX lets an arm swap the container without touching anything else.
 MUX="${MUX:--f mp4 -movflags +faststart}"
 
-PREFIX=/usr/lib/jellyfin-ffmpeg-v4l2/bin
+PREFIX=/usr/bin
 FF="$PREFIX/ffmpeg"
 PROBE="$PREFIX/ffprobe"
 HERE=$(dirname "$OUT")

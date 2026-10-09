@@ -39,8 +39,8 @@
 #         whether a transcoded output exists for it)
 set -uo pipefail
 
-FF="${FF:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg}"
-FFPROBE="${FFPROBE:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffprobe}"
+FF="${FF:-/usr/bin/ffmpeg}"
+FFPROBE="${FFPROBE:-/usr/bin/ffprobe}"
 WIN="${WIN:-30}"        # seconds per sample window
 NWIN="${NWIN:-6}"       # windows per file
 THREADS="${THREADS:-2}" # polite: this box may be transcoding

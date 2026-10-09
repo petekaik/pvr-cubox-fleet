@@ -33,7 +33,7 @@
 # because the run looks like it did what was asked.
 set -uo pipefail
 
-FF="${FF:-/usr/lib/jellyfin-ffmpeg-v4l2/bin/ffmpeg}"
+FF="${FF:-/usr/bin/ffmpeg}"
 SRC="${1:-${SRC:-/mnt/transcoded/_bufexp/cut180.ts}}"
 OUT="${2:-${OUT:-/mnt/transcoded/_bufexp}}"
 BR="${BR:-4404k}"
