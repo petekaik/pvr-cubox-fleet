@@ -246,12 +246,43 @@ USAGE
 #
 # Rels contain spaces, so callers pass ONE ARGUMENT PER REL and the snippet
 # iterates "$@" -- each element arrives whole, where a single space-joined string
-# would be split (item 51).
+# would be split (item 51). THAT RULE IS NOT THE PROTECTION IT READS AS, and
+# remote_cmd() below is what actually provides it.
+#
+# `ssh host CMD a b c` does not exec with argv: it joins the words with spaces
+# and hands ONE STRING to the remote shell, which re-splits it AND REPARSES IT AS
+# SHELL SYNTAX. So one-argument-per-rel is true locally and false on the wire,
+# and a rel holding a metacharacter is parsed as syntax instead of passed as a
+# path. Measured 2026-10-09, the first time it bit -- and it bit only because a
+# transcode SUCCEEDED:
+#
+#   * every one of the twelve rels then in the done set is metacharacter-free, so
+#     the comparison had always worked and this was invisible;
+#   * publishing `Dinofarmi-(S)/Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts` added
+#     the first rel containing `(` and `)`, and sshd answered
+#
+#         bash: -c: line 1: syntax error near unexpected token `('
+#
+#     rc=2, so the audio comparison -- which samples EVERY done rel -- reported
+#     "did not complete" and the whole run a WARN, on a library where the same
+#     13 pairs, run by hand on the box, all compare 1 -> 1.
+#
+# printf %q is the fix and a bash builtin: this runs under macOS /bin/bash 3.2,
+# where it escapes metacharacters, spaces, quotes AND UTF-8. It SUBSUMES the
+# one-argument-per-rel rule rather than replacing it, which is the point -- two
+# rules for one wire is how the first one came to be trusted on its own (item 81:
+# a stub kinder than the real thing is a test that cannot fail).
+remote_cmd() {   # <arg>... -> a shell-quoted `bash -s -- ...` command line
+    local a out="bash -s --"
+    for a in "$@"; do out="$out $(printf '%q' "$a")"; done
+    printf '%s' "$out"
+}
+
 remote_run() {   # <ip> <localscript> <outfile> <arg>...
     local ip="$1" lf="$2" out="$3"; shift 3
     local rc pid wd
     : > "$out"
-    $SSH "${SSH_OPTS[@]}" "root@$ip" bash -s -- "$@" < "$lf" > "$out" 2>/dev/null &
+    $SSH "${SSH_OPTS[@]}" "root@$ip" "$(remote_cmd "$@")" < "$lf" > "$out" 2>/dev/null &
     pid=$!
     # The watchdog's own stdio is redirected defensively. It is NOT a live fix
     # here: every remote_run call site is a bare `if remote_run ...`, never a

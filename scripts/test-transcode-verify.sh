@@ -436,6 +436,117 @@ st_chk "stride 4 samples every fourth"                      3 "$(stride_run 4 20
 st_chk "the n cap still holds at stride 1"                  5 "$(stride_run 1 5)"
 rm -rf "$atmp"
 
+# ===========================================================================
+# Part 5 -- the remote argument transport.
+#
+# `remote_run` hands its rel list to ssh, and ssh does NOT exec with argv: it
+# joins the words with spaces and lets the REMOTE SHELL re-split and REPARSE
+# them. Quoting therefore has to survive that, and the only honest way to test
+# it is to reproduce it -- `eval "reargs=(...)"` is precisely what the remote
+# shell does, and it is the same trick test-state-build.sh's ssh stub uses
+# (item 81). A stub that passed argv through untouched would hide this the way
+# it hid 03's four-line argument for an hour.
+#
+# THE FAILURE THIS GUARDS WAS INVISIBLE FOR THE LIFE OF THE CHECK, which is why
+# it is a separate part rather than a line in Part 4: every rel in the library
+# was metacharacter-free until a transcode SUCCEEDED and published the first one
+# containing parentheses. Overnight, a clean library started reporting
+# "the audio comparison did not complete" and a WARN verdict.
+#
+# The control at the end is the point of the part: it drives the OLD transport
+# and requires it to BREAK, so this cannot silently become a test that passes
+# against the bug it was written for (item 45).
+# ===========================================================================
+echo
+echo "=== Remote argument transport (function extracted verbatim)"
+echo
+
+RQ="$($AWK '/^remote_cmd\(\)/{f=1} f{print} f && /^}/{exit}' "$SUBJECT")"
+if [ -z "$RQ" ]; then
+    echo "  RED  could not extract remote_cmd from 11-transcode-verify.sh"
+    echo "       (was it inlined back into remote_run?)"
+    BAD=$((BAD + 1))
+else
+    # Guard the extraction: a fragment that happens to be non-empty is not the
+    # function. All three of these are load-bearing.
+    for marker in 'printf' "'%q'" 'bash -s --'; do
+        if ! printf '%s\n' "$RQ" | $GREP -qF "$marker"; then
+            echo "  RED  the extracted remote_cmd has no $marker"
+            BAD=$((BAD + 1))
+        fi
+    done
+
+    # THE FUNCTION BEING CORRECT IS NOT THE TRANSPORT BEING FIXED. Everything
+    # below drives remote_cmd directly, so a remote_run that stopped calling it
+    # -- the likeliest regression, since inlining is how this bug arrived --
+    # would leave every case here green while the fleet went back to breaking on
+    # `(`. A guard that does not read the call site is item 84's shape: it
+    # re-runs a piece of the code and agrees with any bug outside that piece.
+    RR="$($AWK '/^remote_run\(\)/{f=1} f{print} f && /^}/{exit}' "$SUBJECT")"
+    if printf '%s\n' "$RR" | $GREP -qF 'remote_cmd'; then
+        printf '  ok   %-46s %s\n' "remote_run passes its argv through remote_cmd" \
+               "yes"
+    else
+        echo "  RED  remote_run does NOT use remote_cmd -- the quoting is computed"
+        echo "       and then thrown away, which is the bug this part exists for"
+        BAD=$((BAD + 1))
+    fi
+
+    rtmp="$(mktemp -d)"
+    printf '%s\n' "$RQ" > "$rtmp/rc.sh"
+    # shellcheck disable=SC1090
+    . "$rtmp/rc.sh"
+
+    # Names chosen to be hostile in the three ways that actually occur here:
+    # parentheses (published 2026-10-09), an apostrophe, spaces, and a UTF-8
+    # title. The last is not decoration -- it is what the first rel to break
+    # this check looked like.
+    RT_ARGS=(
+        "Dinofarmi-(S)/Dinofarmi-(S)_-_Pieni-villikko.-Dinof.ts"
+        "Fry's file (1).ts"
+        "Elokuva_ 007 No Time to Die (16).ts"
+        "Futurama_-_Amy-tuo-poikaystävä.ts"
+    )
+    # Tolerate a non-parseable result rather than dying on it: under `set -u` a
+    # failed eval leaves reargs unbound and the shell exits with "unbound
+    # variable", which reports ONE failure where a dozen sub-checks never ran --
+    # the wrong message for the right red (item 62).
+    reargs=()
+    if ! eval "reargs=($(remote_cmd "${RT_ARGS[@]}"))" 2>/dev/null; then
+        echo "  RED  remote_cmd's output is not a parseable argv -- the shell on"
+        echo "       the far side cannot read what it was handed"
+        BAD=$((BAD + 1))
+        reargs=()
+    fi
+    rt_chk() {   # <description> <expected> <actual>
+        if [ "$2" = "$3" ]; then
+            printf '  ok   %-46s %s\n' "$1" "$3"
+        else
+            printf '  RED  %-46s [%s] want [%s]\n' "$1" "$3" "$2"
+            BAD=$((BAD + 1))
+        fi
+    }
+    rt_chk "the re-split yields every argument, and only those" \
+           "${#RT_ARGS[@]}" "$(( ${#reargs[@]} - 3 ))"
+    rti=0
+    while [ "$rti" -lt "${#RT_ARGS[@]}" ]; do
+        rt_chk "argv[$rti] arrives whole" "${RT_ARGS[$rti]}" "${reargs[$((rti + 3))]:-}"
+        rti=$((rti + 1))
+    done
+
+    # THE CONTROL -- the old transport must fail here. `bash -s -- "$@"` was
+    # right locally and wrong on the wire; if this arm ever passes, the guard
+    # above is agreeing with the bug and cannot be trusted (item 56).
+    if ( eval "reargs=(bash -s -- ${RT_ARGS[*]})" ) 2>/dev/null; then
+        echo "  RED  control: the UNQUOTED transport survived a parenthesised rel,"
+        echo "       so the check above cannot fail and is not a guard"
+        BAD=$((BAD + 1))
+    else
+        printf '  ok   %-46s breaks on (S)\n' "control: the unquoted transport"
+    fi
+    rm -rf "$rtmp"
+fi
+
 echo
 echo "========================================================================="
 if [ "$BAD" = "0" ]; then
