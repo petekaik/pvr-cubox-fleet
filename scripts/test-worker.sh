@@ -544,8 +544,8 @@ chk "config reload: removing a key reverts to default"  "$TOTAL" "1"
 printf 'TOTAL=4\n' > "$cfg"; reload_config
 chk "config reload: re-adding a key works (was stuck before)" "$TOTAL" "4"
 
-printf 'STORAGE_IP=10.9.9.9\nTRANSCODED_PATH=/zzz\n' > "$cfg"; reload_config
-chk "config reload: OUT_EXPORT recomputed from its inputs" "$OUT_EXPORT" "10.9.9.9:/zzz"
+printf 'STORAGE_IP=192.0.2.9\nTRANSCODED_PATH=/zzz\n' > "$cfg"; reload_config
+chk "config reload: OUT_EXPORT recomputed from its inputs" "$OUT_EXPORT" "192.0.2.9:/zzz"
 
 printf 'TOTAL=2\n' > "$cfg"; reload_config
 chk "config reload: back to a file value after derived"  "$TOTAL" "2"
